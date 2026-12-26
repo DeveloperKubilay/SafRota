@@ -1,0 +1,168 @@
+name: Build City Maps (PMTiles)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 1 * *'
+  push:
+    branches: [client]
+    paths:
+      - '.github/workflows/build-maps.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-maps
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout client branch
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+          free -h
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download Planetiler and go-pmtiles
+        run: |
+          curl -fsSL -o planetiler.jar \
+            https://github.com/onthegomap/planetiler/releases/download/v0.12.0/planetiler.jar
+          curl -fsSL -o go-pmtiles.tar.gz \
+            https://github.com/protomaps/go-pmtiles/releases/download/v1.31.2/go-pmtiles_1.31.2_Linux_x86_64.tar.gz
+          tar -xzf go-pmtiles.tar.gz pmtiles
+          chmod +x pmtiles
+          rm -f go-pmtiles.tar.gz
+          ./pmtiles version
+
+      - name: Build Turkey PMTiles with Planetiler
+        run: |
+          java -Xmx6g -XX:MaxHeapFreeRatio=40 -jar planetiler.jar \
+            --area=turkey \
+            --download \
+            --output=turkey.pmtiles \
+            --storage=mmap \
+            --nodemap-type=sortedtable \
+            --force
+          rm -rf data
+          ls -lh turkey.pmtiles
+
+      - name: Extract per-city PMTiles archives
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import gzip
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version = datetime.now(timezone.utc).strftime("%Y%m%d")
+          release_tag = f"maps-{version}"
+          repo = os.environ["REPO"]
+
+          dist = Path("dist")
+          dist.mkdir(parents=True, exist_ok=True)
+
+          with gzip.open("android/app/src/main/assets/cep/cities.z", "rt", encoding="utf-8") as f:
+              cities = json.load(f)["cities"]
+
+          maps_meta = {}
+          for c in cities:
+              cid = c["id"]
+              bounds = c.get("bounds") or []
+              if cid == "tcdd" or len(bounds) != 4:
+                  continue
+              s, w, n, e = bounds
+              pad_lat, pad_lon = (0.10, 0.15) if cid == "istanbul" else (0.08, 0.10)
+              bbox = f"{w - pad_lon:.5f},{s - pad_lat:.5f},{e + pad_lon:.5f},{n + pad_lat:.5f}"
+              out = dist / f"{cid}.pmtiles"
+              print(f"Extracting {cid} bbox={bbox}")
+              subprocess.run(
+                  ["./pmtiles", "extract", "turkey.pmtiles", str(out), f"--bbox={bbox}"],
+                  check=True,
+              )
+              data_head = out.read_bytes()[:7]
+              size = out.stat().st_size
+              if size <= 1024 or data_head != b"PMTiles":
+                  raise RuntimeError(f"Invalid PMTiles output for {cid}: size={size} head={data_head!r}")
+              h = hashlib.sha256()
+              with out.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              maps_meta[cid] = {
+                  "v": int(version),
+                  "url": f"https://github.com/{repo}/releases/download/{release_tag}/{cid}.pmtiles",
+                  "bytes": size,
+                  "sha256": h.hexdigest(),
+              }
+              print(f"  -> {cid}.pmtiles: {size / 1_000_000:.2f} MB")
+
+          Path("maps_meta.json").write_text(json.dumps(maps_meta, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+              env_f.write(f"MAP_VERSION={version}\n")
+              env_f.write(f"RELEASE_TAG={release_tag}\n")
+          PY
+          rm -f turkey.pmtiles
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.pmtiles --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/*.pmtiles \
+              --title "Harita Paketleri $MAP_VERSION" \
+              --notes "OpenStreetMap / Planetiler PMTiles il harita paketleri (© OpenStreetMap contributors, ODbL 1.0)."
+          fi
+          old_tags=$(gh release list --limit 50 --json tagName --jq '.[].tagName' | grep '^maps-' | sort -r | tail -n +3 || true)
+          for tag in $old_tags; do
+            echo "Deleting old release $tag"
+            gh release delete "$tag" --cleanup-tag --yes || true
+          done
+
+      - name: Update manifest.json on server branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --branch server --single-branch \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" server_repo
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest_path = Path("server_repo/manifest.json")
+          data = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+          maps_meta = json.loads(Path("maps_meta.json").read_text(encoding="utf-8"))
+          data["maps"] = maps_meta
+          manifest_path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+          print(f"Updated manifest.json with {len(maps_meta)} city maps")
+          PY
+          cd server_repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          if git diff --cached --quiet; then
+            echo "manifest.json unchanged"
+          else
+            git commit -m "Update map packs manifest ($MAP_VERSION)"
+            git push origin server
+          fi
