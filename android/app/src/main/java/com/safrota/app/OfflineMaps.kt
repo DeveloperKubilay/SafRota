@@ -271,8 +271,8 @@ class OfflineMaps(private val context: Context) {
                 put("type", JsonPrimitive("raster"))
                 put("tiles", buildJsonArray { add(JsonPrimitive(SATELLITE_URL)) })
                 put("tileSize", JsonPrimitive(256))
-                put("maxzoom", JsonPrimitive(14))
-                put("attribution", JsonPrimitive("Sentinel-2 cloudless by EOX IT Services GmbH (CC-BY 4.0)"))
+                put("maxzoom", JsonPrimitive(19))
+                put("attribution", JsonPrimitive("Powered by <a href=\"https://www.esri.com\">Esri</a> | Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community"))
             })
         }
         val layers = buildJsonArray {
@@ -301,7 +301,7 @@ class OfflineMaps(private val context: Context) {
     }
 
     private companion object {
-        const val SATELLITE_URL = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg"
+        const val SATELLITE_URL = "https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
         const val TILE_LIMIT = 2500L // 3.000 karo 58 MB tuttu; sınır 50 MB
         const val TILES_CACHE_MS = 6 * 3_600_000L
         const val CHECK_INTERVAL_MS = 24 * 3_600_000L

@@ -210,7 +210,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 }
             }
             item { SectionTitle("Gizlilik") }
-            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda durur. Rota ve arama telefonunda yapılır, SafRota'nın sunucusu yoktur. İnternet yalnız harita ve sefer/yer veri güncellemelerini indirmek ve canlı otobüslerle duyuruları belediyeye sormak için kullanılır; belediyeye konumun değil, baktığın hat ya da durak gider.") }
+            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda durur. Rota ve temel arama telefonunda yapılır, SafRota'nın sunucusu yoktur. İnternet yalnız harita ve sefer/yer veri güncellemelerini indirmek, çevrimdışında çıkmayan ya da kapı numaralı adres aramalarını OpenStreetMap (Photon) ile çözmek ve canlı otobüslerle duyuruları belediyeye sormak için kullanılır; belediyeye konumun değil, baktığın hat ya da durak gider.") }
             item { TextButton({ if (sure) { vm.clearPlaces(); sure = false } else sure = true }, Modifier.padding(start = 8.dp)) { Text(if (sure) "Emin misin? Silmek için bir daha dokun" else "Ev, iş, son aramalar ve sık gidilenleri sil", style = MaterialTheme.typography.labelLarge, color = sr.coral) } }
             item { SectionTitle("Sorun bildir") }
             item { Note("Yanlış saat, kaçan uyarı ya da çökme gördüysen yaz. Mesaja uygulama sürümü, telefon modeli, seçili şehir ve varsa son çökmenin kaydı eklenir; konumun ve adreslerin eklenmez. Kime göndereceğini sen seçersin.") }
@@ -220,7 +220,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("SafRota ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
                     Text("Harita: © OpenStreetMap katkıcıları, © OpenMapTiles, OpenFreeMap", color = sr.muted, style = MaterialTheme.typography.bodySmall)
-                    Text("Uydu: Sentinel-2 cloudless © EOX IT Services GmbH (CC-BY 4.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Uydu: Esri World Imagery (Powered by Esri, Maxar, Earthstar Geographics).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Dükkân ve kurumlar: Overture Maps Foundation. Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     s.made?.let { Text("Sefer saatleri ${day(it.toString())} ${it.year} günü hazırlandı. Yeni saat ve yer verileri otomatik güncellenir.", color = sr.muted, style = MaterialTheme.typography.bodySmall) }
                     s.city?.source?.takeIf { it.isNotBlank() }?.let { Text("${s.city.name} ulaşım verisi: $it", color = sr.muted, style = MaterialTheme.typography.bodySmall) }

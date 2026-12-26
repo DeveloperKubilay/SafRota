@@ -8,10 +8,21 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.SoftReference
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.zip.GZIPInputStream
 import kotlin.math.roundToInt
 
@@ -40,7 +51,13 @@ fun api(context: Context): Api = Api.shared ?: synchronized(Api) {
  * Uygulamanın veri katmanı. Saatler, duraklar, sokaklar ve yerler telefonda tutulur (önce filesDir/cep, yoksa APK içi);
  * güncellemeler GitHub'dan, harita karoları OpenFreeMap'ten, canlı otobüs ve duyurular ise doğrudan belediyelerden alınır.
  */
-class Api(private val open: (String) -> InputStream?, private val iett: Iett = Iett.shared, private val izmir: Izmir = Izmir.shared, private val now: () -> Long = System::currentTimeMillis) {
+class Api(
+    private val open: (String) -> InputStream?,
+    private val iett: Iett = Iett.shared,
+    private val izmir: Izmir = Izmir.shared,
+    private val geocode: suspend (String, LatLon) -> List<Place> = ::photonSearch,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
     private val streets = Streets(open)
     private val places = Places(open)
     private var held: Pair<String, Local>? = null
@@ -148,7 +165,23 @@ class Api(private val open: (String) -> InputStream?, private val iett: Iett = I
         })
     }
 
-    suspend fun search(city: String, q: String, near: LatLon): List<Place> = withContext(Dispatchers.Default) { places.search(q, near, trips(city).search(q, near)) }
+    suspend fun search(city: String, q: String, near: LatLon): List<Place> = withContext(Dispatchers.Default) {
+        val local = places.search(q, near, trips(city).search(q, near))
+        val trimmed = q.trim()
+        val looksLikeAddress = trimmed.length >= 5 && trimmed.contains(' ') && trimmed.any { it.isDigit() } && trimmed.any { it.isLetter() }
+        if (local.isNotEmpty() && !looksLikeAddress) return@withContext local
+        val remote = try { geocode(trimmed, near) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        if (local.isEmpty()) return@withContext remote
+        if (remote.isEmpty()) return@withContext local
+        val merged = ArrayList<Place>(15)
+        for (p in remote + local) {
+            if (merged.none { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }) {
+                merged.add(p)
+                if (merged.size == 15) break
+            }
+        }
+        merged
+    }
     /** Haritaya yaklaşınca görünen dükkânlar; [y] ve [x] derecenin yüzde biri. */
     suspend fun shops(y: Int, x: Int): List<Place> = withContext(Dispatchers.Default) { places.square(y, x) }
     suspend fun name(city: String, lat: Double, lon: Double): String? = withContext(Dispatchers.Default) { places.name(lat, lon) ?: trips(city).nearest(lat, lon) }
@@ -157,5 +190,71 @@ class Api(private val open: (String) -> InputStream?, private val iett: Iett = I
         @Volatile internal var shared: Api? = null
         /** "istanbul-iett_12", "istanbul-iett:bus:19F", "adana_3" -> şehir */
         private fun cityOf(id: String) = id.takeWhile { it in 'a'..'z' }
+    }
+}
+
+private val ADDR_NO_PREFIX = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(?=\\d)", RegexOption.IGNORE_CASE)
+
+internal fun parsePhoton(json: String, near: LatLon): List<Place> {
+    val root = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return emptyList()
+    val features = root["features"] as? JsonArray ?: return emptyList()
+    val out = ArrayList<Place>(6)
+    for (el in features) {
+        val obj = el as? JsonObject ?: continue
+        val props = obj["properties"] as? JsonObject ?: continue
+        val coords = (obj["geometry"] as? JsonObject)?.get("coordinates")?.let { it as? JsonArray } ?: continue
+        if (coords.size < 2) continue
+        val lon = (coords[0] as? JsonPrimitive)?.doubleOrNull ?: continue
+        val lat = (coords[1] as? JsonPrimitive)?.doubleOrNull ?: continue
+        val cc = (props["countrycode"] as? JsonPrimitive)?.contentOrNull
+        if (cc != null && !cc.equals("TR", ignoreCase = true)) continue
+        if (meters(near.lat, near.lon, lat, lon) > 80_000.0) continue
+        fun str(key: String) = (props[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val name = str("name")
+        val street = str("street")
+        val housenumber = str("housenumber")
+        val streetLine = listOfNotNull(street, housenumber?.let { "No:$it" }).joinToString(" ")
+        val title = when {
+            !name.isNullOrBlank() && !housenumber.isNullOrBlank() && !street.isNullOrBlank() -> "$name ($streetLine)"
+            !name.isNullOrBlank() -> name
+            streetLine.isNotBlank() -> streetLine
+            else -> continue
+        }
+        val area = listOfNotNull(
+            if (!name.isNullOrBlank() && streetLine.isNotBlank() && streetLine !in title) streetLine else null,
+            str("locality"),
+            str("district"),
+            str("county"),
+            str("city"),
+        ).filterNot { it.equals(title, ignoreCase = true) }.distinct().joinToString(", ")
+        val candidate = Place(title, lat, lon, kind = "place", area = area)
+        if (out.none { fold(it.name) == fold(candidate.name) && meters(it.lat, it.lon, candidate.lat, candidate.lon) < 60.0 }) {
+            out.add(candidate)
+            if (out.size == 6) break
+        }
+    }
+    return out
+}
+
+private suspend fun photonSearch(q: String, near: LatLon): List<Place> = withContext(Dispatchers.IO) {
+    val cleaned = ADDR_NO_PREFIX.replace(q.trim(), "")
+    val encoded = URLEncoder.encode(cleaned, "UTF-8")
+    val url = "https://photon.komoot.io/api?q=$encoded&lat=${near.lat}&lon=${near.lon}&limit=8"
+    try {
+        val c = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 3_000
+            readTimeout = 4_000
+            setRequestProperty("User-Agent", "SafRota/${BuildConfig.VERSION_NAME}")
+        }
+        try {
+            if (c.responseCode !in 200..299) emptyList()
+            else parsePhoton(c.inputStream.bufferedReader().use { it.readText() }, near)
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 }

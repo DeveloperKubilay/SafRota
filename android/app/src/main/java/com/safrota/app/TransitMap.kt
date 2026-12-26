@@ -200,6 +200,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
                 isLogoEnabled = false
                 isCompassEnabled = false
                 isTiltGesturesEnabled = false
+                isRotateVelocityAnimationEnabled = false
                 attributionGravity = Gravity.TOP or Gravity.START
                 setAttributionMargins(px(10), px(100), 0, 0)
             }
@@ -264,7 +265,11 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     LaunchedEffect(map, bottom) { map?.setPadding(0, 0, 0, pad) }
     LaunchedEffect(locate) {
         val me = s.me
-        if (locate > 0 && me != null) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(me.lat, me.lon), 15.5))
+        if (locate > 0 && me != null) map?.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder().target(LatLng(me.lat, me.lon)).zoom(15.5).bearing(0.0).build()
+            )
+        )
     }
 
     fun source(id: String) = style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(id)

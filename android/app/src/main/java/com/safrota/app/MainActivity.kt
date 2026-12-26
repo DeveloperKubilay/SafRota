@@ -137,8 +137,8 @@ private fun App(vm: AppViewModel = viewModel()) {
     }
     // İzin yoksa her açılışta bir kez sorulur; iki kez "hayır" denince Android sormayı bırakır, karttaki düğme ayarlara götürür.
     var greeted by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(s.city != null) {
-        if (s.city != null && !greeted && !vm.locator.allowed()) { greeted = true; askLocation(); asksAlone = true }
+    LaunchedEffect(s.cities.isNotEmpty()) {
+        if (s.cities.isNotEmpty() && !greeted && !vm.locator.allowed()) { greeted = true; askLocation(); asksAlone = true }
     }
     BackHandler(s.stack.size > 1 && !(s.screen == Screen.Cities && s.city == null)) { vm.back() }
 
@@ -304,7 +304,8 @@ private fun App(vm: AppViewModel = viewModel()) {
                     "Harita görünümü",
                     tint = if (s.saved.mapLook != "auto") sr.cobalt else sr.ink,
                 ) { pickingLook = true }
-                if (s.me != null) {
+                val speed = s.speedKmh
+                if (speed != null && speed > 0) {
                     Surface(
                         Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(16.dp),
@@ -313,7 +314,7 @@ private fun App(vm: AppViewModel = viewModel()) {
                         border = if (sr.dark) BorderStroke(1.dp, sr.line) else null,
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${s.speedKmh ?: 0}", fontFamily = Narrow, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = sr.ink)
+                            Text("$speed", fontFamily = Narrow, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = sr.ink)
                             Text(" km/sa", Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = sr.muted)
                         }
                     }

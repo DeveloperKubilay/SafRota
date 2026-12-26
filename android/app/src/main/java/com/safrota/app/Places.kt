@@ -18,6 +18,8 @@ private val STEM = Regex("^(universite|kampus|yerleske|hastane|magaza|sube|eczan
 private val KINDS = setOf("eczane", "market", "supermarket", "bakkal", "atm", "bankamatik", "banka", "pastane", "firin", "kafe", "lokanta", "restoran", "yemek", "hastane", "klinik", "poliklinik", "tuvalet", "wc", "benzinlik", "kuafor", "berber", "otopark", "kirtasiye", "nalbur", "cami", "kargo", "veteriner", "kutuphane")
 private val SAME = mapOf("cafe" to "kafe", "kahve" to "kafe", "ekmek" to "firin", "tatlici" to "pastane", "restaurant" to "restoran", "yerleske" to "kampus")
 private val ALIAS = listOf(Regex("^(buyuk istanbul|istanbul|esenler|bayrampasa) otogari?$") to "15 temmuz demokrasi otogari", Regex("^(istanbul |sisli )?cevahir( avm)?$") to "cevahir", Regex("^harem otogari?$") to "harem")
+private val ADDRESS_NOISE = setOf("no", "numara", "kat", "daire", "apt", "apartmani", "blok")
+private val HOUSE_NUM = Regex("^\\d+[a-z]?$")
 /** Haritada gösterilmeyen türler. */
 private val HIDDEN = setOf("street", "neighbourhood", "building", "residential", "suburb", "quarter", "village", "town", "city", "hamlet", "locality", "islet", "island", "square", "water", "wood", "bay", "beach", "forest", "industrial", "commercial", "retail", "construction", "apartments", "house", "")
 
@@ -57,6 +59,16 @@ class Places(private val open: (String) -> InputStream?) {
         val text = fold(typed.trim()).let { t -> ALIAS.firstOrNull { it.first.matches(t) }?.second ?: t }
         val words = words(text).map { w -> STEM.replace(w, "$1").let { SAME[it] ?: it } }.let { all -> all.filter { it.length > 1 || all.size == 1 } }.take(6)
         if (words.isEmpty() || words[0].length < 2) return emptyList()
+        val first = searchWords(words, here, stops)
+        if (first.isNotEmpty()) return first
+        val cleaned = words.filterNot { it in ADDRESS_NOISE || HOUSE_NUM.matches(it) }
+        if (cleaned.size < words.size && cleaned.isNotEmpty() && cleaned.any { it.length >= 2 }) {
+            return searchWords(cleaned, here, stops)
+        }
+        return emptyList()
+    }
+
+    private fun searchWords(words: List<String>, here: LatLon, stops: List<Place>): List<Place> {
         words.filter { it !in setOf("en", "yakin", "nobetci") }.singleOrNull()?.removeSuffix("ler")?.removeSuffix("lar")?.takeIf { it in KINDS }?.let { kind ->
             for (ring in 1..2) {
                 val near = around(here, ring).flatMap { t -> val ok = t.types.map { kind in it.second }; (0 until t.size).filter { ok[t.type[it]] && (t.sure[it] == 0.toByte() || t.sure[it] >= 70) }.map { t to it } }

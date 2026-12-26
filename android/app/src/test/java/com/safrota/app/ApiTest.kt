@@ -11,7 +11,7 @@ class ApiTest {
     private val open = { n: String -> File("src/main/assets/cep/$n").takeIf { it.exists() }?.inputStream() }
     private val none = Iett(post = { throw java.io.IOException("ağ yok") })
     private var clock = Cep(open("istanbul.cep")!!).let { (it.firstDay + 5) * 86_400_000L + 6 * 3_600_000L } // 09:00
-    private fun api(izmir: Izmir = Izmir(get = { throw java.io.IOException("ağ yok") })) = Api(open, none, izmir) { clock }
+    private fun api(izmir: Izmir = Izmir(get = { throw java.io.IOException("ağ yok") })) = Api(open, none, izmir, geocode = { _, _ -> emptyList() }) { clock }
     private val kuyubasi = LatLon(40.9861, 29.0480)
 
     @Test fun `her sehir acilir, hatlari ve panolari calisir`() = runBlocking {
@@ -45,7 +45,22 @@ class ApiTest {
             assertTrue(q, first(q).take(3).any { want in fold(it.name) })
         assertTrue(first("eczane").let { l -> l.size == 15 && meters(kuyubasi.lat, kuyubasi.lon, l[0].lat, l[0].lon) < 500 })
         assertTrue(first("qwxzqwxz").isEmpty())
+        assertTrue(first("bagdat caddesi no 90").any { "bagdat" in fold(it.name) })
         assertTrue(api.shops(4098, 2904).size > 20); assertTrue(api.name("istanbul", 40.9861, 29.0480)!!.isNotEmpty())
+    }
+
+    @Test fun `photon adres ayristirma`() {
+        val json = """
+            {"type":"FeatureCollection","features":[
+              {"type":"Feature","properties":{"countrycode":"TR","street":"Bağdat Caddesi","housenumber":"90","locality":"Fenerbahçe Mahallesi","city":"İstanbul"},"geometry":{"type":"Point","coordinates":[29.0420,40.9802]}},
+              {"type":"Feature","properties":{"countrycode":"DE","street":"Berliner Str","housenumber":"90","city":"Berlin"},"geometry":{"type":"Point","coordinates":[13.4050,52.5200]}},
+              {"type":"Feature","properties":{"countrycode":"TR","street":"Kızılay","housenumber":"1","city":"Ankara"},"geometry":{"type":"Point","coordinates":[32.8541,39.9208]}}
+            ]}
+        """.trimIndent()
+        val parsed = parsePhoton(json, kuyubasi)
+        assertEquals(1, parsed.size)
+        assertEquals("Bağdat Caddesi No:90", parsed[0].name)
+        assertEquals("Fenerbahçe Mahallesi, İstanbul", parsed[0].area)
     }
 
     @Test fun `izmir canli`() = runBlocking {
