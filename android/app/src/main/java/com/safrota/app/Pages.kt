@@ -173,7 +173,9 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
     var sure by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val offline by vm.offline.state.collectAsStateWithLifecycle()
+    val mapCatalog by vm.offline.catalog.collectAsStateWithLifecycle()
     val dataUpdate by vm.updater.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.offline.loadCatalog() }
     Page("Ayarlar", { vm.back() }) {
         LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
             item { SectionTitle("Ev ve iş", Modifier.padding(top = 0.dp)) }
@@ -181,8 +183,8 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item { SavedPlaceRow("İş", R.drawable.ic_work_outline, s.saved.work, { vm.push(Screen.Search(Target.WORK)) }, { vm.forget(Target.WORK) }) }
             item { SectionTitle("Çevrimdışı harita") }
             val shown = s.cities.filter { it.id in offline || it.id == s.city?.id }.filter { it.id != "tcdd" }
-            items(shown, key = { it.id }) { c -> OfflineRow(c, offline[c.id], { vm.download(c) }, { vm.deleteOffline(c.id) }) }
-            item { Note("Rota, sefer saatleri ve dükkân araması internetsiz çalışır. Wi-Fi bağlıyken seçili şehrin haritası otomatik indirilir ve güncel tutulur. Canlı otobüsler ve duyurular için internet gerekir.") }
+            items(shown, key = { it.id }) { c -> OfflineRow(c, offline[c.id], mapCatalog[c.id], { vm.download(c) }, { vm.deleteOffline(c.id) }) }
+            item { Note("Rota, sefer saatleri ve temel yer araması internetsiz çalışır. Haritayı indirmezsen yalnız baktığın bölgeler anlık çekilir. İstersen şehrin tam haritasını indirip internetsiz kullanabilirsin; indirdiğin şehir yeni sürüm çıkınca Wi-Fi'da güncellenir.") }
             item { SectionTitle("Sefer ve yer verileri") }
             item {
                 val busy = dataUpdate is DataUpdateState.Checking || dataUpdate is DataUpdateState.Downloading
@@ -219,7 +221,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("SafRota ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
-                    Text("Harita: © OpenStreetMap katkıcıları, © OpenMapTiles, OpenFreeMap", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Harita: © OpenStreetMap katkıcıları, © OpenMapTiles, OpenFreeMap, Planetiler / PMTiles", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Uydu: Esri World Imagery (Powered by Esri, Maxar, Earthstar Geographics).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Dükkân ve kurumlar: Overture Maps Foundation. Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     s.made?.let { Text("Sefer saatleri ${day(it.toString())} ${it.year} günü hazırlandı. Yeni saat ve yer verileri otomatik güncellenir.", color = sr.muted, style = MaterialTheme.typography.bodySmall) }
@@ -249,13 +251,14 @@ private fun SavedPlaceRow(label: String, icon: Int, p: Place?, onChange: () -> U
 }
 
 @Composable
-private fun OfflineRow(c: City, st: OfflineState?, onDownload: () -> Unit, onDelete: () -> Unit) {
+private fun OfflineRow(c: City, st: OfflineState?, info: MapPackInfo?, onDownload: () -> Unit, onDelete: () -> Unit) {
     var sure by remember(c.id) { mutableStateOf(false) }
+    val sizeMb = info?.bytes?.takeIf { it > 0 }?.let { maxOf(1L, it / 1_000_000L) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(c.name, style = MaterialTheme.typography.titleSmall)
             when (st) {
-                null -> Text("İndirilmedi, yaklaşık 60 MB", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                null -> Text(if (sizeMb != null) "İndirilmedi, $sizeMb MB (tüm il)" else "İndirilmedi (tüm il)", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 is OfflineState.Downloading -> LinearProgressIndicator({ st.percent / 100f }, Modifier.fillMaxWidth().padding(top = 8.dp), color = sr.cobalt, trackColor = sr.sunken)
                 is OfflineState.Ready -> Text("Telefonunda, ${st.megabytes} MB", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 is OfflineState.Failed -> Text("İndirilemedi: ${st.message}", color = sr.coral, style = MaterialTheme.typography.bodySmall)

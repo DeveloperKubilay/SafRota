@@ -78,4 +78,42 @@ class DataUpdaterTest {
         val encoded = AppJson.encodeToString(Saved.serializer(), Saved(mapLook = "satellite"))
         assertEquals("satellite", AppJson.decodeFromString<Saved>(encoded).mapLook)
     }
+
+    @Test fun `manifest maps alani ile ve alansiz ayristirilir`() {
+        val raw = """{"packs":{"cities":{"v":1,"file":"cities.zip"}},"maps":{"istanbul":{"v":20261226,"url":"https://example.com/istanbul.pmtiles","bytes":95000000,"sha256":"deadbeef"}}}"""
+        val m = AppJson.decodeFromString<DataManifest>(raw)
+        assertEquals(20261226L, m.maps["istanbul"]?.v)
+        assertEquals(95_000_000L, m.maps["istanbul"]?.bytes)
+        assertEquals("deadbeef", m.maps["istanbul"]?.sha256)
+        assertTrue(AppJson.decodeFromString<DataManifest>("""{"packs":{}}""").maps.isEmpty())
+    }
+
+    @Test fun `pmtiles stili yerel font ikon ve kapi numarasini korur`() {
+        for (name in listOf("harita-acik.json", "harita-koyu.json")) {
+            val raw = File("src/main/assets/$name").readText()
+            val localStyle = buildStyleJson(raw, "/data/user/0/com.safrota.app/files/maps/istanbul.pmtiles", null, "auto")
+            assertTrue(name, localStyle.contains("pmtiles://file:///data/user/0/com.safrota.app/files/maps/istanbul.pmtiles"))
+            assertTrue(name, localStyle.contains("\"sprite\":\"asset://sprites/ofm\""))
+            assertTrue(name, localStyle.contains("\"glyphs\":\"asset://glyphs/{fontstack}/{range}.pbf\""))
+            assertTrue(name, localStyle.contains("\"id\":\"housenumber\""))
+
+            val satStyle = buildStyleJson(raw, "/data/user/0/com.safrota.app/files/maps/istanbul.pmtiles", null, "satellite")
+            assertTrue(name, satStyle.contains("World_Imagery"))
+            assertTrue(name, satStyle.contains("\"id\":\"housenumber\""))
+        }
+    }
+
+    @Test fun `cevrimdisi sprite ve turkce font dosyalari mevcut`() {
+        val assets = File("src/main/assets")
+        for (s in listOf("ofm.json", "ofm.png", "ofm@2x.json", "ofm@2x.png")) {
+            val f = File(assets, "sprites/$s")
+            assertTrue(f.path, f.isFile && f.length() > 0)
+        }
+        val fonts = listOf("Noto Sans Regular", "Noto Sans Bold", "Noto Sans Italic")
+        val ranges = listOf("0-255", "256-511", "512-767", "768-1023", "7680-7935", "8192-8447")
+        for (font in fonts) for (rng in ranges) {
+            val f = File(assets, "glyphs/$font/$rng.pbf")
+            assertTrue(f.path, f.isFile && f.length() > 0)
+        }
+    }
 }

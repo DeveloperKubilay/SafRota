@@ -154,7 +154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(cityLoading = false) }
         refreshNearby()
-        viewModelScope.launch { offline.autoSync(city) }
+        viewModelScope.launch { offline.refreshDownloaded(city) }
         viewModelScope.launch { if (updater.sync(city.id, force = false)) reloadAfterDataUpdate() }
         runCatching { api.notices(city.id) }.onSuccess { n -> _state.update { if (it.city?.id == city.id) it.copy(notices = n) else it } }
     }

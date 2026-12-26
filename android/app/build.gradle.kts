@@ -14,8 +14,8 @@ android {
         minSdk = 26
         // Play için 36 gerekiyor; SDK 36 kurulunca compileSdk ile birlikte yükseltilecek.
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.8.6"
+        versionCode = 15
+        versionName = "0.8.7"
     }
     buildTypes {
         // Gerçek hızı ölçmek ve arkadaşlara denetmek için: hata ayıklama kapalı, test imzalı.

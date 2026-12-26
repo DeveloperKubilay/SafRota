@@ -18,11 +18,15 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
-private const val BASE_URL = "https://raw.githubusercontent.com/DeveloperKubilay/SafRota/server"
+internal const val DATA_BASE_URL = "https://raw.githubusercontent.com/DeveloperKubilay/SafRota/server"
 const val BUNDLED_DATA_VERSION = 20261225L
 
 @Serializable data class PackInfo(val v: Long, val file: String, val sha256: String = "")
-@Serializable data class DataManifest(val packs: Map<String, PackInfo> = emptyMap())
+@Serializable data class MapPackInfo(val v: Long, val url: String, val bytes: Long = 0, val sha256: String = "")
+@Serializable data class DataManifest(
+    val packs: Map<String, PackInfo> = emptyMap(),
+    val maps: Map<String, MapPackInfo> = emptyMap(),
+)
 
 sealed interface DataUpdateState {
     data object Idle : DataUpdateState
@@ -147,7 +151,7 @@ class DataUpdater(private val context: Context) {
             }
             _state.value = DataUpdateState.Checking
             val manifestText = try {
-                val c = (URL("$BASE_URL/manifest.json").openConnection() as HttpURLConnection).apply {
+                val c = (URL("$DATA_BASE_URL/manifest.json").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5_000
                     readTimeout = 10_000
                     instanceFollowRedirects = true
@@ -193,7 +197,7 @@ class DataUpdater(private val context: Context) {
                 if (info.file.isBlank() || info.v <= prefs.getLong("v_$pack", BUNDLED_DATA_VERSION)) continue
                 _state.value = DataUpdateState.Downloading
                 val tmpZip = File(context.cacheDir, "ota_$pack.zip.tmp")
-                val packUrl = if (info.file.startsWith("https://")) info.file else "$BASE_URL/${info.file}"
+                val packUrl = if (info.file.startsWith("https://")) info.file else "$DATA_BASE_URL/${info.file}"
                 try {
                     val digest = MessageDigest.getInstance("SHA-256")
                     val c = (URL(packUrl).openConnection() as HttpURLConnection).apply {

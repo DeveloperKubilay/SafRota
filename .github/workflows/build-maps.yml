@@ -31,11 +31,11 @@ jobs:
           df -h
           free -h
 
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
+      - name: Set up Java 25
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
 
       - name: Download Planetiler and go-pmtiles
         run: |
@@ -50,12 +50,12 @@ jobs:
 
       - name: Build Turkey PMTiles with Planetiler
         run: |
+          java -version
           java -Xmx6g -XX:MaxHeapFreeRatio=40 -jar planetiler.jar \
             --area=turkey \
             --download \
             --output=turkey.pmtiles \
             --storage=mmap \
-            --nodemap-type=sortedtable \
             --force
           rm -rf data
           ls -lh turkey.pmtiles
