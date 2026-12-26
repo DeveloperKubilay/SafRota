@@ -17,6 +17,7 @@ class Reminder : BroadcastReceiver() {
             current(context)?.let { arm(context, it) }
             return
         }
+        prefs(context).edit().clear().apply()
         val m = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         m.createNotificationChannel(NotificationChannel(CHANNEL, "Çıkış hatırlatması", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)

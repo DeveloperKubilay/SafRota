@@ -46,34 +46,55 @@ internal fun isUnmeteredWifi(context: Context): Boolean {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
-/** Zip içeriğini Zip Slip korumalı ve atomik (.tmp -> rename) olarak çıkarır. */
+/** Zip içeriğini önce geçici klasöre çıkarır, tüm dosyalar doğrulanınca atomik olarak hedefe taşır. */
 internal fun extractZipSafely(zipFile: File, targetDir: File) {
     targetDir.mkdirs()
-    val canonicalTarget = targetDir.canonicalPath + File.separator
-    ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-        var entry = zis.nextEntry
-        while (entry != null) {
-            if (!entry.isDirectory) {
-                val out = File(targetDir, entry.name)
-                if (!out.canonicalPath.startsWith(canonicalTarget)) {
-                    throw IOException("Geçersiz arşiv yolu: ${entry.name}")
-                }
-                val parent = out.parentFile ?: targetDir
-                parent.mkdirs()
-                val tmp = File(parent, "${out.name}.tmp")
-                try {
-                    tmp.outputStream().buffered().use { zis.copyTo(it) }
-                    if (!tmp.renameTo(out)) {
-                        out.delete()
-                        if (!tmp.renameTo(out)) throw IOException("Dosya taşınamadı: ${out.name}")
+    val stage = File(targetDir.parentFile ?: targetDir, "cep_stage_${System.nanoTime()}")
+    stage.mkdirs()
+    val canonicalStage = stage.canonicalPath + File.separator
+    val stagedFiles = ArrayList<Pair<String, File>>()
+    try {
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val out = File(stage, entry.name)
+                    if (!out.canonicalPath.startsWith(canonicalStage)) {
+                        throw IOException("Geçersiz arşiv yolu: ${entry.name}")
                     }
-                } finally {
-                    if (tmp.exists()) tmp.delete()
+                    (out.parentFile ?: stage).mkdirs()
+                    out.outputStream().buffered().use { zis.copyTo(it) }
+                    stagedFiles.add(entry.name to out)
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        val canonicalTarget = targetDir.canonicalPath + File.separator
+        for ((relName, staged) in stagedFiles) {
+            val dest = File(targetDir, relName)
+            if (!dest.canonicalPath.startsWith(canonicalTarget)) {
+                throw IOException("Geçersiz hedef yolu: $relName")
+            }
+            (dest.parentFile ?: targetDir).mkdirs()
+            if (!staged.renameTo(dest)) {
+                dest.delete()
+                if (!staged.renameTo(dest)) {
+                    val tmp = File(dest.parentFile ?: targetDir, "${dest.name}.tmp")
+                    try {
+                        staged.copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(dest)) {
+                            dest.delete()
+                            if (!tmp.renameTo(dest)) throw IOException("Dosya taşınamadı: ${dest.name}")
+                        }
+                    } finally {
+                        if (tmp.exists()) tmp.delete()
+                    }
                 }
             }
-            zis.closeEntry()
-            entry = zis.nextEntry
         }
+    } finally {
+        stage.deleteRecursively()
     }
 }
 
@@ -85,13 +106,24 @@ class DataUpdater(private val context: Context) {
     private val prefs = context.getSharedPreferences("veri_ota", Context.MODE_PRIVATE)
     private val mutex = Mutex()
 
-    /** Yarım kalmış geçici indirme ve çıkarma artıklarını siler. */
-    fun cleanTemp() {
-        runCatching {
-            if (cepDir.isDirectory) {
-                cepDir.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") }.forEach { it.delete() }
+    /** Yarım kalmış geçici artıkları ve APK sürümü yükseldiyse eski OTA dosyalarını temizler. */
+    suspend fun cleanTemp() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            runCatching {
+                val prevBundled = prefs.getLong("bundled_v", 0L)
+                if (prevBundled < BUNDLED_DATA_VERSION) {
+                    val hasNewer = prefs.all.any { (k, v) -> k.startsWith("v_") && (v as? Long ?: 0L) > BUNDLED_DATA_VERSION }
+                    if (!hasNewer && cepDir.isDirectory) cepDir.deleteRecursively()
+                    val ed = prefs.edit().putLong("bundled_v", BUNDLED_DATA_VERSION)
+                    prefs.all.forEach { (k, v) -> if (k.startsWith("v_") && (v as? Long ?: 0L) < BUNDLED_DATA_VERSION) ed.remove(k) }
+                    ed.apply()
+                }
+                if (cepDir.isDirectory) {
+                    cepDir.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") }.forEach { it.delete() }
+                }
+                context.cacheDir.listFiles { f -> f.name.startsWith("ota_") && f.name.endsWith(".tmp") }?.forEach { it.delete() }
+                context.filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("cep_stage_") }?.forEach { it.deleteRecursively() }
             }
-            context.cacheDir.listFiles { f -> f.name.startsWith("ota_") && f.name.endsWith(".tmp") }?.forEach { it.delete() }
         }
     }
 
@@ -144,7 +176,6 @@ class DataUpdater(private val context: Context) {
                 _state.value = if (force) DataUpdateState.Failed("Güncelleme listesi okunamadı.") else DataUpdateState.Idle
                 return@withLock false
             }
-            prefs.edit().putLong(cityKey, now).apply { if (wifi) putLong("checked_wifi_at", now) }.apply()
 
             val targets = buildList {
                 add("cities")
@@ -156,6 +187,7 @@ class DataUpdater(private val context: Context) {
             }
 
             var updated = 0
+            var hadFailure = false
             for (pack in targets) {
                 val info = manifest.packs[pack] ?: continue
                 if (info.file.isBlank() || info.v <= prefs.getLong("v_$pack", BUNDLED_DATA_VERSION)) continue
@@ -197,6 +229,7 @@ class DataUpdater(private val context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                    hadFailure = true
                     if (force) {
                         _state.value = DataUpdateState.Failed("Güncel veriler indirilemedi.")
                         return@withLock updated > 0
@@ -204,6 +237,10 @@ class DataUpdater(private val context: Context) {
                 } finally {
                     if (tmpZip.exists()) tmpZip.delete()
                 }
+            }
+
+            if (!hadFailure) {
+                prefs.edit().putLong(cityKey, now).apply { if (wifi) putLong("checked_wifi_at", now) }.apply()
             }
 
             _state.value = when {

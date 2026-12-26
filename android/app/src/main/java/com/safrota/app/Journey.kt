@@ -132,8 +132,7 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
             val to = (state.leg + 1..legs.lastIndex).firstOrNull { rides[it] != null }
             val next = to?.let { rides[it]!! }
             val q = next?.track?.project(lat, lon, 0.0, AHEAD_M)?.takeIf { it.second < 60 && it.first > 250 }
-            if (q != null) {
-                if (!onBoard(next, q.first) || !moving(q.first, now)) return emptyList()
+            if (q != null && onBoard(next, q.first) && moving(q.first, now)) {
                 while (state.leg < to) advance()
                 gps = q.first
                 return move(next, q.first, now, false)
@@ -223,10 +222,11 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
     fun undo(now: Long) {
         val b = before?.takeIf { canUndo(now) } ?: return
         before = null
+        choices[state.leg].firstOrNull()?.let { rides[state.leg] = it }
         choices[b.state.leg].firstOrNull()?.let { rides[b.state.leg] = it }
         state = b.state; progress = b.progress; gps = b.gps; delay = b.delay; lastFix = now
         said.clear(); said += b.said
-        boarding = null; quick = null; waited = null; guessedFrom = -1; assumed = false; outside = 0
+        boarding = null; quick = null; waited = null; guessedFrom = -1; assumed = false; outside = 0; jumped = 0; strayed = 0
     }
 
     /** Konum gelmese de çağrılır; tünelde sefer saatiyle ilerler. */

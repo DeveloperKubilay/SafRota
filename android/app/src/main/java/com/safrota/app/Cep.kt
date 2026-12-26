@@ -3,6 +3,7 @@ package com.safrota.app
 import java.io.InputStream
 import java.time.Instant
 import java.util.PriorityQueue
+import java.util.concurrent.atomic.AtomicReferenceArray
 import java.util.zip.GZIPInputStream
 import kotlin.math.roundToInt
 
@@ -89,13 +90,13 @@ class Cep(file: InputStream) {
         return d >= 0 && services[service][d shr 3].toInt() shr (d and 7) and 1 == 1
     }
 
-    private val known = object : LinkedHashMap<Int, Array<IntArray?>>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Array<IntArray?>>) = size > 3 }
-    @Synchronized private fun table(day: Int) = known.getOrPut(day) { arrayOfNulls(patterns.size) }
+    private val known = object : LinkedHashMap<Int, AtomicReferenceArray<IntArray?>>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, AtomicReferenceArray<IntArray?>>) = size > 3 }
+    @Synchronized private fun table(day: Int) = known.getOrPut(day) { AtomicReferenceArray(patterns.size) }
     /** Kalıbın dün, bugün ve yarınki kalkışları, sıralı. */
     fun starts(p: Int, day: Int): IntArray = table(day).let { t ->
-        t[p] ?: ArrayList<Int>().also { l ->
+        t.get(p) ?: ArrayList<Int>().also { l ->
             for (d in day - 1..day + 1) for ((sv, at) in patterns[p].runs) if (runs(sv, d)) for (x in at) l.add(d * DAY + x)
-        }.toIntArray().also { it.sort(); t[p] = it }
+        }.toIntArray().also { it.sort(); t.set(p, it) }
     }
 
     // ---- Yürüyüş ----
@@ -254,7 +255,7 @@ class Cep(file: InputStream) {
     fun trips(from: LatLon, to: LatLon, time: Long, arriveBy: Boolean, walk: Int, near: Reach? = null, far: Reach? = null): List<Trip> {
         val a = near ?: reach(from, walk); val z = far ?: reach(to, walk)
         if (a.stops.isEmpty() || z.stops.isEmpty()) return emptyList()
-        val t0 = second(time); val day = t0 / DAY
+        val t0 = second(time); val day = Math.floorDiv(t0, DAY)
         val ahead = Scan(true, day); val back = Scan(false, day)
         val out = LinkedHashMap<List<Int>, Trip>()
         val asked = HashSet<Pair<Int, Int>>()
@@ -290,7 +291,7 @@ class Cep(file: InputStream) {
         for (k in c.indices step 2) {
             val p = c[k]; val i = c[k + 1]; val x = patterns[p]
             if (i == x.stops.lastIndex || !only(x, i)) continue
-            val l = starts(p, from / DAY)
+            val l = starts(p, Math.floorDiv(from, DAY))
             var j = l.binarySearch(from - x.at[i]).let { if (it >= 0) it else -it - 1 }
             var n = 0
             while (j < l.size && n++ < most) out.add(Departure(p, i, l[j++] + x.at[i]))

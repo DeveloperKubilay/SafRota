@@ -352,6 +352,33 @@ class JourneyTest {
         assertTrue(legHex(r, 0) != legHex(r, 1))
     }
 
+    @Test fun `negatif kalan durak sayisi elenir`() {
+        val raw = """[{"KalanDurakSayisi":-1,"HatNumarasi":"10"},{"KalanDurakSayisi":2,"HatNumarasi":"10"}]"""
+        val list = parseIzmirComing(raw)
+        assertEquals(1, list.size)
+        assertEquals(2, list[0].stopsAway)
+    }
+
+    @Test fun `arriveBy etiketleri en gec cikis olarak secilir`() {
+        val a = Route(iso(0.0), iso(25.0), 1500, transfers = 0, legs = listOf(ride.copy(lineId = "l1", line = "19F")))
+        val b = Route(iso(10.0), iso(30.0), 1200, transfers = 1, legs = listOf(ride.copy(lineId = "l2", line = "16F")))
+        val picked = curate(listOf(a, b), arriveBy = true)
+        assertEquals(2, picked.size)
+        assertTrue(picked.any { "En geç çıkış" in it.why })
+        assertTrue(picked.none { "En erken varış" in it.why })
+    }
+
+    @Test fun `withDirections ayri donus koridorundaki araci tanir ve yonu korur`() {
+        val gStops = listOf(StopRef("g0", "G0", 41.0, lon(0.0)), StopRef("g1", "G1", 41.0, lon(2.0)))
+        val dStops = listOf(StopRef("d0", "D0", 41.0 + 400 / 111_195.0, lon(2.0)), StopRef("d1", "D1", 41.0 + 400 / 111_195.0, lon(0.0)))
+        val line = LineDetail("x", "35", dirs = listOf(Direction("G", stops = gStops), Direction("D", stops = dStops)))
+        val before = listOf(Vehicle("b1", dStops[0].lat, lon(1.5)), Vehicle("b2", 41.0, lon(1.0), dir = "G"))
+        val now = listOf(Vehicle("b1", dStops[0].lat, lon(1.2)), Vehicle("b2", 41.0 + 500 / 111_195.0, lon(1.0)))
+        val out = withDirections(line, now, before).associateBy { it.id }
+        assertEquals("D", out["b1"]?.dir)
+        assertEquals("G", out["b2"]?.dir)
+    }
+
     @Test fun `polyline cozulur ve bozuk veri cokertmez`() {
         val p = decode(Encoded("_p~iF~ps|U_ulLnnqC_mqNvxq`@", 5))
         assertEquals(3, p.size)

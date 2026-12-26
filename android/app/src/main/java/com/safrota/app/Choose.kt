@@ -65,7 +65,7 @@ fun curate(routes: List<Route>, arriveBy: Boolean = false, limit: Int = 5): List
         val min = list.minOf(value); val won = list.indices.filter { value(list[it]) == min }
         if (won.size < list.size) why[won.minBy { list[it].seconds }].add(label)
     }
-    mark("En erken varış") { cost(it) }
+    mark(if (arriveBy) "En geç çıkış" else "En erken varış") { cost(it) }
     mark("En az aktarma") { it.transfers.toLong() }
     mark("En az yürüme") { it.walkMeters.toLong() }
     return list.mapIndexed { i, r -> r.copy(why = why[i]) }
@@ -111,7 +111,7 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
     /** Aynı duraktan aynı yere giden öbür hatlar, sık geçen önce. */
     fun alternatives(from: String, to: String, own: String): List<LineBrief> {
         val a = cep.index[from] ?: return emptyList(); val z = cep.index[to] ?: return emptyList()
-        val day = cep.second(now()) / 86_400
+        val day = Math.floorDiv(cep.second(now()), 86_400)
         val far = HashMap<Int, Int>(); val today = HashMap<Int, Int>()
         val c = cep.calls[a]
         for (k in c.indices step 2) {
@@ -126,7 +126,7 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
     fun stop(id: String): StopInfo? = cep.index[id]?.let { s ->
         val on = cep.calls[s].toList().chunked(2).map { cep.patterns[it[0]].line }.distinct().map { cep.lines[it] }
         val order = listOf("metro", "train", "tram", "cable", "ferry", "bus")
-        StopInfo(id, cep.names[s], cep.lat[s], cep.lon[s], cep.codes[s], on.minByOrNull { order.indexOf(it.mode) }?.mode ?: "bus", on)
+        StopInfo(id, cep.names[s], cep.lat[s], cep.lon[s], cep.codes[s], on.minByOrNull { order.indexOf(it.mode).let { idx -> if (idx < 0) order.size else idx } }?.mode ?: "bus", on)
     }
 
     private fun row(d: Cep.Departure, now: Int): BoardRow {
@@ -148,7 +148,7 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
                 val s = maxOf(0, p.at[at] - p.at[i] - (v.ageMs / 1000).toInt())
                 if (s > 5400) continue
                 seen.add(v.id)
-                out.add(BoardRow(l.id, l.short, l.mode, l.color, v.head.ifEmpty { p.head }, Instant.ofEpochMilli(now() + s * 1000L).toString(), (s / 60.0).roundToInt(), at - i, if (v.ageMs > 90_000) "old" else "live"))
+                out.add(BoardRow(l.id, l.short, l.mode, l.color, p.head.ifEmpty { v.head }, Instant.ofEpochMilli(now() + s * 1000L).toString(), (s / 60.0).roundToInt(), at - i, if (v.ageMs > 90_000) "old" else "live"))
             }
         }
         return out
@@ -157,15 +157,15 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
     /** Belediye aracın kaç durak uzakta olduğunu söylüyorsa süre, hattın tarifesinden bulunur. */
     private fun told(stop: Int, list: List<Izmir.Coming>, wanted: (Cep.Pattern, Int) -> Boolean): List<BoardRow> = list.mapNotNull { v ->
         val c = cep.calls[stop]
-        val k = (c.indices step 2).firstOrNull { k -> val p = cep.patterns[c[k]]; cep.lines[p.line].let { it.mode == "bus" && it.short == v.line } && c[k + 1] >= v.stopsAway && c[k + 1] < p.stops.lastIndex && wanted(p, c[k + 1]) } ?: return@mapNotNull null
+        val k = (c.indices step 2).firstOrNull { k -> val p = cep.patterns[c[k]]; cep.lines[p.line].let { it.mode == "bus" && it.short == v.line } && v.stopsAway >= 0 && c[k + 1] >= v.stopsAway && c[k + 1] < p.stops.lastIndex && wanted(p, c[k + 1]) } ?: return@mapNotNull null
         val p = cep.patterns[c[k]]; val at = c[k + 1]; val l = cep.lines[p.line]; val s = p.at[at] - p.at[at - v.stopsAway]
         BoardRow(l.id, l.short, l.mode, l.color, p.head, Instant.ofEpochMilli(now() + s * 1000L).toString(), (s / 60.0).roundToInt(), v.stopsAway, "live")
     }
 
     private fun merge(live: List<BoardRow>, plan: List<BoardRow>): List<BoardRow> {
-        // Canlı görünen otobüsün tarife satırı tekrar gösterilmez.
-        val last = live.filter { it.source == "live" }.groupBy { it.line }.mapValues { g -> g.value.maxOf { it.minutes ?: 0 } }
-        return (live + plan.filter { it.mode != "bus" || it.line !in last || it.minutes!! > last.getValue(it.line) + 4 }).sortedBy { it.minutes ?: 0 }
+        // Canlı görünen otobüsün aynı yöndeki tarife satırı tekrar gösterilmez.
+        val last = live.filter { it.source == "live" }.groupBy { it.line to fold(it.head) }.mapValues { g -> g.value.maxOf { it.minutes ?: 0 } }
+        return (live + plan.filter { it.mode != "bus" || (it.line to fold(it.head)) !in last || it.minutes!! > last.getValue(it.line to fold(it.head)) + 4 }).sortedBy { it.minutes ?: 0 }
     }
 
     /** [buses]: hat numarası -> konumlar; null ise henüz sorulmadı, hangi hatların sorulacağı ask ile döner. */
@@ -210,6 +210,7 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
 
     fun search(q: String, near: LatLon): List<Place> {
         val words = fold(q).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
         return cep.ids.indices.filter { s -> fold(cep.names[s]).let { n -> words.all { it in n } } }.sortedBy { (if (fold(cep.names[it]).startsWith(words[0])) 0.0 else 3000.0) + meters(near.lat, near.lon, cep.lat[it], cep.lon[it]) }
             .distinctBy { fold(cep.names[it]) }.take(12).map { s -> Place(cep.names[s], cep.lat[s], cep.lon[s], "stop", mode = stop(cep.ids[s])!!.mode) }
     }

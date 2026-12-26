@@ -32,10 +32,12 @@ class Locator(private val context: Context) {
 
     fun enabled() = providers().isNotEmpty()
 
+    private fun fine() = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     private fun providers(): List<String> {
         val wanted = buildList {
             if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
-            add(LocationManager.GPS_PROVIDER)
+            if (fine()) add(LocationManager.GPS_PROVIDER)
             add(LocationManager.NETWORK_PROVIDER)
         }
         return wanted.filter { it in manager.allProviders && manager.isProviderEnabled(it) }
@@ -56,8 +58,8 @@ class Locator(private val context: Context) {
         val known = manager.allProviders
         // Birleşik sağlayıcı varsa o yeter; hepsini açmak pili boşa harcar.
         val use = if (Build.VERSION.SDK_INT >= 31 && (LocationManager.FUSED_PROVIDER in active || active.isEmpty() && LocationManager.FUSED_PROVIDER in known)) listOf(LocationManager.FUSED_PROVIDER)
-            else listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { it in known }
-        for (p in active) manager.getLastKnownLocation(p)?.takeIf { System.currentTimeMillis() - it.time < 120_000 }?.let { trySend(it) }
+            else buildList { if (fine()) add(LocationManager.GPS_PROVIDER); add(LocationManager.NETWORK_PROVIDER) }.filter { it in known }
+        for (p in active) runCatching { manager.getLastKnownLocation(p) }.getOrNull()?.takeIf { System.currentTimeMillis() - it.time < 120_000 }?.let { trySend(it) }
         fun subscribe() { for (p in use) runCatching {
             if (Build.VERSION.SDK_INT >= 31) {
                 // Varsayılan kalite uydu alıcısını açmaz; durak bulmak için yüksek doğruluk gerekir.

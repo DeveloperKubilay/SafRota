@@ -90,7 +90,8 @@ class OfflineMaps(private val context: Context) {
 
     suspend fun download(city: City) {
         prefs.edit().remove("skip_${city.id}").apply()
-        val latestUrl = prefs.getString("tiles", null) ?: fetchTilesUrl()
+        listed.await()
+        val latestUrl = fetchTilesUrl() ?: prefs.getString("tiles", null)
         withContext(Dispatchers.Main.immediate) {
             startDownload(city, latestUrl)
         }
@@ -99,10 +100,21 @@ class OfflineMaps(private val context: Context) {
     private fun startDownload(city: City, tilesUrl: String?) {
         if (_state.value[city.id] is OfflineState.Downloading) return
         put(city.id, OfflineState.Downloading(0))
-        regions[city.id]?.let { return observe(city.id, it) }
+        regions[city.id]?.let {
+            if (tilesUrl != null) pendingTiles[city.id] = tilesUrl
+            return observe(city.id, it)
+        }
         val definition = OfflineTilePyramidRegionDefinition(STYLE_URL, area(city), 0.0, 14.0, context.resources.displayMetrics.density)
         manager.createOfflineRegion(definition, city.id.toByteArray(), object : OfflineManager.CreateOfflineRegionCallback {
             override fun onCreate(offlineRegion: OfflineRegion) {
+                if (prefs.getBoolean("skip_${city.id}", false)) {
+                    offlineRegion.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
+                        override fun onDelete() = Unit
+                        override fun onError(error: String) = Unit
+                    })
+                    _state.update { it - city.id }
+                    return
+                }
                 regions[city.id] = offlineRegion
                 if (tilesUrl != null) pendingTiles[city.id] = tilesUrl
                 observe(city.id, offlineRegion)
@@ -130,13 +142,14 @@ class OfflineMaps(private val context: Context) {
             fetchTilesUrl()
         }
         withContext(Dispatchers.Main.immediate) {
-            if (!isUnmeteredWifi(context) || _state.value[city.id] is OfflineState.Downloading) return@withContext
+            if (prefs.getBoolean("skip_${city.id}", false) || !isUnmeteredWifi(context) || _state.value[city.id] is OfflineState.Downloading) return@withContext
             val existing = regions[city.id]
             if (existing == null) {
                 startDownload(city, latestUrl)
             } else {
                 val savedUrl = prefs.getString("tiles_${city.id}", null)
                 if (latestUrl != null && latestUrl != savedUrl) {
+                    existing.setObserver(null)
                     existing.setDownloadState(OfflineRegion.STATE_INACTIVE)
                     existing.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
                         override fun onDelete() {
@@ -144,7 +157,7 @@ class OfflineMaps(private val context: Context) {
                             pendingTiles.remove(city.id)
                             prefs.edit().remove("tiles_${city.id}").remove("tiles_at_${city.id}").apply()
                             _state.update { it - city.id }
-                            if (isUnmeteredWifi(context)) startDownload(city, latestUrl)
+                            if (!prefs.getBoolean("skip_${city.id}", false) && isUnmeteredWifi(context)) startDownload(city, latestUrl)
                         }
                         override fun onError(error: String) = Unit
                     })
@@ -157,6 +170,7 @@ class OfflineMaps(private val context: Context) {
         prefs.edit().putBoolean("skip_$id", true).apply()
         pendingTiles.remove(id)
         val r = regions[id] ?: return
+        r.setObserver(null)
         r.setDownloadState(OfflineRegion.STATE_INACTIVE)
         r.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
             override fun onDelete() {

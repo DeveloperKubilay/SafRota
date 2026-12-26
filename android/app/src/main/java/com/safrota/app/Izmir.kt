@@ -23,7 +23,10 @@ class Izmir(private val now: () -> Long = System::currentTimeMillis, private val
     /** Aynı soru 15 saniyede bir gider. */
     private suspend fun ask(what: String, code: String): Pair<Long, String> = withContext(Dispatchers.IO) {
         val path = "$what/${URLEncoder.encode(code, "UTF-8")}"
-        synchronized(seen) { seen[path] }?.takeIf { now() - it.first in 0 until 15_000 } ?: (now() to get(path)).also { synchronized(seen) { if (seen.size > 40) seen.clear(); seen[path] = it } }
+        synchronized(seen) { seen[path] }?.takeIf { now() - it.first in 0 until 15_000 } ?: run {
+            val body = get(path)
+            (now() to body).also { synchronized(seen) { if (seen.size > 40) seen.clear(); seen[path] = it } }
+        }
     }
 
     suspend fun vehicles(line: String): Vehicles = ask("hatotobuskonumlari", line).let { (at, text) -> Vehicles(true, parseIzmirVehicles(text), now() - at) }
@@ -42,7 +45,7 @@ fun parseIzmirVehicles(text: String): List<Vehicle> = Json.parseToJsonElement(te
 }
 fun parseIzmirComing(text: String): List<Izmir.Coming> = (Json.parseToJsonElement(text) as? JsonArray)?.jsonArray.orEmpty().mapNotNull {
     val o = it.jsonObject; val n = o.number("KalanDurakSayisi")?.toInt()
-    if (n == null || o.text("HatNumarasi").isEmpty()) null else Izmir.Coming(o.text("HatNumarasi"), n)
+    if (n == null || n < 0 || o.text("HatNumarasi").isEmpty()) null else Izmir.Coming(o.text("HatNumarasi"), n)
 }
 
 internal fun getText(url: String): String {

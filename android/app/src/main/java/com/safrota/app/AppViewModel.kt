@@ -191,7 +191,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun push(s: Screen) {
         selection?.cancel()
-        _state.update { it.copy(message = if (it.retry) it.message else null, stack = it.stack.filterNot { x -> (x is Screen.Search && x.target != Target.ANY) || x == s } + s, query = if (s is Screen.Search) "" else it.query, found = if (s is Screen.Search) emptyList() else it.found) }
+        if (s is Screen.Search) finder?.cancel()
+        _state.update {
+            it.copy(
+                message = if (it.retry) it.message else null,
+                stack = it.stack.filterNot { x -> (x is Screen.Search && x.target != Target.ANY) || x == s } + s,
+                query = if (s is Screen.Search) "" else it.query,
+                found = if (s is Screen.Search) emptyList() else it.found,
+                finding = if (s is Screen.Search) false else it.finding,
+                findFailed = if (s is Screen.Search) false else it.findFailed,
+            )
+        }
         enter(s)
     }
     fun back(): Boolean {
@@ -210,7 +220,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun enter(s: Screen) {
         if (s !is Screen.Stop) _state.update { it.copy(stop = null, board = null) }
-        if (s !is Screen.Line) _state.update { it.copy(line = null, vehicles = null, times = null) }
+        if (s !is Screen.Line) { riding?.cancel(); _state.update { it.copy(line = null, vehicles = null, times = null, timesFailed = false) } }
         _state.update { it.copy(route = (s as? Screen.RouteView)?.route) }
         _state.update { it.copy(liveFailed = false, loading = false) }
         when (s) {
@@ -240,7 +250,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val b = api.board(id) { early -> if (_state.value.board == null) _state.update { it.copy(board = early, stop = early.stop, boardAt = System.currentTimeMillis(), loading = false) } }
                     _state.update { it.copy(board = b, stop = b.stop, boardAt = System.currentTimeMillis(), liveFailed = false) }
                 } finally {
-                    _state.update { it.copy(loading = false) }
+                    _state.update { if ((it.screen as? Screen.Stop)?.id == id) it.copy(loading = false) else it }
                 }
             }
         }
@@ -248,7 +258,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadLine(screen: Screen.Line) {
         val id = screen.id
-        _state.update { it.copy(loading = true, line = null, vehicles = null, times = null, dir = 0, follow = null, approach = null, ride = null) }
+        _state.update { it.copy(loading = true, line = null, vehicles = null, times = null, timesFailed = false, dir = 0, follow = null, approach = null, ride = null) }
         selection = viewModelScope.launch {
             try {
                 val d = api.line(id)
@@ -280,7 +290,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setDir(dir: Int) {
         val l = _state.value.line ?: return
         if (dir == _state.value.dir) return
-        _state.update { it.copy(dir = dir, times = null, follow = null, approach = null, ride = it.ride?.let { r -> RidePick(boarding(l, dir), r.aboard) }) }
+        riding?.cancel()
+        _state.update { it.copy(dir = dir, times = null, timesFailed = false, follow = null, approach = null, ride = it.ride?.let { r -> RidePick(boarding(l, dir), r.aboard) }) }
         viewModelScope.launch { loadTimes(l, dir) }
         viewModelScope.launch { findApproach() }
     }
@@ -412,7 +423,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun find(query: String) {
         _state.update { it.copy(query = query) }
         finder?.cancel()
-        if (query.trim().length < 2) { _state.update { it.copy(found = emptyList(), finding = false) }; return }
+        if (query.trim().length < 2) { _state.update { it.copy(found = emptyList(), finding = false, findFailed = false) }; return }
         finder = viewModelScope.launch {
             _state.update { it.copy(finding = true, findFailed = false) }
             delay(250)
@@ -545,7 +556,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         push(Screen.RouteView(r))
         if (r.legs.any { !it.isRide && it.shape.points.isEmpty() }) viewModelScope.launch {
             val w = api.walks(r)
-            _state.update { s -> if (s.route === r) s.copy(route = w) else s }
+            _state.update { s ->
+                if (s.route === r) s.copy(
+                    route = w,
+                    stack = s.stack.map { if (it is Screen.RouteView && it.route === r) Screen.RouteView(w) else it },
+                ) else s
+            }
         }
     }
 
@@ -602,7 +618,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withTimeoutOrNull(4_000) { ask.await() }
             }?.rows?.firstOrNull { it.lineId == l.id && (it.head == d.head || l.dirs.size == 1) }
             val at = row?.minutes?.let { now + it * 60_000L } ?: row?.at?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: now
-            if (_state.value.line?.id == l.id && _state.value.ride != null) openRoute(rideOn(l, d, from, to, maxOf(now, at)).copy(aboard = _state.value.ride?.aboard == true))
+            if (_state.value.line?.id == l.id && _state.value.dir == dir && _state.value.ride != null) openRoute(rideOn(l, d, from, to, maxOf(now, at)).copy(aboard = _state.value.ride?.aboard == true))
         }
     }
 

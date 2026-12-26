@@ -78,8 +78,8 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     val view = remember { MapView(context).apply { onCreate(null) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
+    val activeStyle = remember { arrayOfNulls<Style>(1) }
     val headingRef = remember { FloatArray(1) { Float.NaN } }
-    val styleRef by rememberUpdatedState(style)
     fun px(v: Int) = with(density) { v.dp.roundToPx() }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -111,7 +111,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
             if (diff >= 2.5f && nowMs - lastApplyMs >= 50L) {
                 lastApplied = smoothed
                 lastApplyMs = nowMs
-                styleRef?.getLayer("$ME-cone")?.setProperties(visibility("visible"), iconRotate(smoothed))
+                activeStyle[0]?.takeIf { it.isFullyLoaded }?.getLayer("$ME-cone")?.setProperties(visibility("visible"), iconRotate(smoothed))
             }
         }
 
@@ -238,8 +238,11 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         val json = offline.style(dark, s.city?.id, look)
         if (json == shownStyle) return@LaunchedEffect
         shownStyle = json
+        activeStyle[0] = null
+        style = null
         m.setStyle(Style.Builder().fromJson(json)) { st ->
             addLayers(st, mapDark)
+            activeStyle[0] = st
             if (!headingRef[0].isNaN()) st.getLayer("$ME-cone")?.setProperties(visibility("visible"), iconRotate(headingRef[0]))
             style = st
         }
@@ -264,30 +267,31 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         if (locate > 0 && me != null) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(me.lat, me.lon), 15.5))
     }
 
-    fun source(id: String) = style?.getSourceAs<GeoJsonSource>(id)
+    fun source(id: String) = style?.takeIf { it.isFullyLoaded }?.getSourceAs<GeoJsonSource>(id)
     LaunchedEffect(style, s.stopsGeoJson) { source(STOPS)?.let { if (s.stopsGeoJson == null) it.setGeoJson(EMPTY) else it.setGeoJson(s.stopsGeoJson) } }
     LaunchedEffect(style, s.network) {
-        val src = source(NET) ?: return@LaunchedEffect
-        src.setGeoJson(withContext(Dispatchers.Default) {
+        if (style?.isFullyLoaded != true) return@LaunchedEffect
+        val fc = withContext(Dispatchers.Default) {
             FeatureCollection.fromFeatures(s.network?.lines.orEmpty().mapNotNull { l ->
                 val p = decode(l.shape).ifEmpty { l.stops.map { LatLon(it[1], it[0]) } }
                 if (p.size < 2) null else line(p).apply { addStringProperty("color", lineHex(l.color, l.mode, l.id)); addStringProperty("name", l.short); addStringProperty("mode", l.mode) }
             })
-        })
+        }
+        source(NET)?.setGeoJson(fc)
     }
     LaunchedEffect(style, s.me) { source(ME)?.setGeoJson(s.me?.let { FeatureCollection.fromFeature(point(it.lat, it.lon)) } ?: EMPTY) }
 
     // Yaklaşınca dükkânlar, okullar, kurumlar görünür; hat veya rota açıkken gizlenir.
     LaunchedEffect(style, squares, s.route, s.line?.id) {
         val focus = s.route != null || s.line != null
-        style?.getLayer(SHOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
+        style?.takeIf { it.isFullyLoaded }?.getLayer(SHOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
         if (focus || squares.isEmpty()) return@LaunchedEffect
         delay(250) // harita hızlı kaydırılırken her kare sorulmasın
         val all = squares.flatMap { (y, x) -> shops(y, x) }
         if (all.isEmpty()) return@LaunchedEffect
         source(SHOPS)?.setGeoJson(FeatureCollection.fromFeatures(all.mapIndexed { i, p -> point(p.lat, p.lon).apply { addStringProperty("name", p.name); addStringProperty("area", p.area); addNumberProperty("rank", i) } }))
         // Zemindeki küçük dükkân ve eski POI yazıları aynı yerleri ikinci kez veya güncel olmayan adla yazmasın.
-        for (id in listOf("poi_r1", "poi_r7", "poi_r20")) style?.getLayer(id)?.setProperties(visibility("none"))
+        for (id in listOf("poi_r1", "poi_r7", "poi_r20")) style?.takeIf { it.isFullyLoaded }?.getLayer(id)?.setProperties(visibility("none"))
     }
 
     // Seçili durak, yer, başlangıç ve varış noktaları
@@ -302,19 +306,17 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         m.animateCamera(CameraUpdateFactory.newLatLngZoom(at, maxOf(m.cameraPosition.zoom, 15.5)))
     }
 
-    // Seçili hat veya rota
+    // Seçili hat veya rota (katman çizimi)
     val dir = s.line?.dirs?.getOrNull(s.dir)
     LaunchedEffect(style, s.line?.id, s.dir, s.route) {
-        val route = source(ROUTE) ?: return@LaunchedEffect
-        val dots = source(DOTS) ?: return@LaunchedEffect
-        val lines = ArrayList<Feature>(); val stops = ArrayList<Feature>(); val all = ArrayList<LatLng>()
+        if (style?.isFullyLoaded != true) return@LaunchedEffect
+        val lines = ArrayList<Feature>(); val stops = ArrayList<Feature>()
         withContext(Dispatchers.Default) {
             val r = s.route
             if (r != null) r.legs.forEachIndexed { idx, l ->
                 val p = decode(l.shape).ifEmpty { listOf(LatLon(l.from.lat, l.from.lon), LatLon(l.to.lat, l.to.lon)) }
                 val c = if (l.isRide) legHex(r, idx) else if (mapDark) "#CBD5E1" else "#334155"
                 if (p.size > 1) lines += line(p).apply { addStringProperty("color", c); addStringProperty("kind", l.kind) }
-                p.mapTo(all) { LatLng(it.lat, it.lon) }
                 if (l.isRide) {
                     val nextRide = r.legs.drop(idx + 1).firstOrNull { it.isRide }
                     val rideStops = listOf(l.from) + l.stops + l.to
@@ -341,7 +343,6 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
                 val c = lineHex(s.line!!.color, s.line.mode, s.line.id)
                 val p = decode(dir.shape).ifEmpty { dir.stops.map { LatLon(it.lat, it.lon) } }
                 if (p.size > 1) lines += line(p).apply { addStringProperty("color", c); addStringProperty("kind", "ride") }
-                p.mapTo(all) { LatLng(it.lat, it.lon) }
                 dir.stops.forEachIndexed { i, st ->
                     stops += point(st.lat, st.lon).apply {
                         addStringProperty("color", c)
@@ -353,19 +354,37 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
                 }
             }
         }
-        route.setGeoJson(FeatureCollection.fromFeatures(lines))
-        dots.setGeoJson(FeatureCollection.fromFeatures(stops))
+        val st = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        st.getSourceAs<GeoJsonSource>(ROUTE)?.setGeoJson(FeatureCollection.fromFeatures(lines))
+        st.getSourceAs<GeoJsonSource>(DOTS)?.setGeoJson(FeatureCollection.fromFeatures(stops))
         // Bir hat veya rota açıkken diğerleri geri çekilir.
         val focus = lines.isNotEmpty()
-        style?.getLayer(NET)?.setProperties(lineOpacity(if (focus) 0.18f else 0.9f))
-        style?.getLayer("$NET-sea")?.setProperties(visibility(if (focus) "none" else "visible"))
-        style?.getLayer("sr-rail-stops")?.setProperties(circleOpacity(if (focus) 0f else 1f), circleStrokeOpacity(if (focus) 0f else 1f))
-        style?.getLayer(STOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
-        style?.getLayer("sr-stop-names")?.setProperties(visibility(if (focus) "none" else "visible"))
-        if (all.size > 1) runCatching { map?.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(all).build(), px(36), px(110), px(36), pad + px(28))) }
+        st.getLayer(NET)?.setProperties(lineOpacity(if (focus) 0.18f else 0.9f))
+        st.getLayer("$NET-sea")?.setProperties(visibility(if (focus) "none" else "visible"))
+        st.getLayer("sr-rail-stops")?.setProperties(circleOpacity(if (focus) 0f else 1f), circleStrokeOpacity(if (focus) 0f else 1f))
+        st.getLayer(STOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
+        st.getLayer("sr-stop-names")?.setProperties(visibility(if (focus) "none" else "visible"))
+    }
+    // Seçili hat veya rota için kamerayı sığdır (stil yenilenince kamerayı geri zıplatmaz).
+    val latestFollow by rememberUpdatedState(s.follow)
+    LaunchedEffect(map, s.line?.id, s.dir, s.route) {
+        if (latestFollow != null) return@LaunchedEffect
+        val all = withContext(Dispatchers.Default) {
+            val pts = ArrayList<LatLng>()
+            val r = s.route
+            if (r != null) r.legs.forEach { l ->
+                val p = decode(l.shape).ifEmpty { listOf(LatLon(l.from.lat, l.from.lon), LatLon(l.to.lat, l.to.lon)) }
+                p.mapTo(pts) { LatLng(it.lat, it.lon) }
+            } else if (dir != null) {
+                val p = decode(dir.shape).ifEmpty { dir.stops.map { LatLon(it.lat, it.lon) } }
+                p.mapTo(pts) { LatLng(it.lat, it.lon) }
+            }
+            pts
+        }
+        if (all.size > 1 && latestFollow == null) runCatching { map?.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(all).build(), px(36), px(110), px(36), pad + px(28))) }
     }
     // İzlenen araç: araç ve durağım birlikte görünür; yaklaştıkça harita da yaklaşır.
-    LaunchedEffect(map, s.follow, s.vehicles) {
+    LaunchedEffect(map, s.follow, s.vehicles, s.approach?.stop?.id) {
         val v = s.vehicles?.vehicles?.firstOrNull { it.id == s.follow } ?: return@LaunchedEffect
         val at = LatLng(v.lat, v.lon)
         val stop = s.approach?.takeIf { it.stopsAway >= 0 }?.stop

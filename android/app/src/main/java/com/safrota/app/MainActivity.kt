@@ -39,7 +39,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -143,98 +142,8 @@ private fun App(vm: AppViewModel = viewModel()) {
     }
     BackHandler(s.stack.size > 1 && !(s.screen == Screen.Cities && s.city == null)) { vm.back() }
 
-    val height = LocalConfiguration.current.screenHeightDp.dp
     val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val collapsedDp = 98.dp + navBarBottom
-    val halfDp = when (s.screen) {
-        is Screen.PlaceView -> 190.dp + navBarBottom
-        Screen.Home -> height * 0.46f
-        else -> height * 0.5f
-    }
-    val expandedDp = when (s.screen) {
-        is Screen.PlaceView -> 190.dp + navBarBottom
-        else -> height * 0.82f
-    }
-    val collapsedPx = with(density) { collapsedDp.toPx() }
-    val halfPx = with(density) { halfDp.toPx() }
-    val expandedPx = with(density) { expandedDp.toPx() }
-
-    val scope = rememberCoroutineScope()
-    var rawHeightPx by remember { mutableFloatStateOf(halfPx) }
-    var settledBottomDp by remember { mutableStateOf(halfDp) }
-    var pickingLook by remember { mutableStateOf(false) }
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-    fun animateTo(target: Float) {
-        val clamped = target.coerceIn(collapsedPx, expandedPx)
-        settledBottomDp = minOf(with(density) { clamped.toDp() }, halfDp)
-        settleJob?.cancel()
-        settleJob = scope.launch {
-            animate(rawHeightPx, clamped, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ ->
-                rawHeightPx = v
-            }
-        }
-    }
-    fun settle(velocityY: Float = 0f) {
-        val detents = listOf(collapsedPx, halfPx, expandedPx).distinct().sorted()
-        val current = rawHeightPx.coerceIn(collapsedPx, expandedPx)
-        val target = when {
-            velocityY > 500f -> detents.lastOrNull { it < current - 8f } ?: detents.first()
-            velocityY < -500f -> detents.firstOrNull { it > current + 8f } ?: detents.last()
-            else -> detents.minByOrNull { kotlin.math.abs(it - current) } ?: halfPx
-        }
-        animateTo(target)
-    }
-    LaunchedEffect(s.screen, halfPx) {
-        rawHeightPx = rawHeightPx.coerceIn(collapsedPx, expandedPx)
-        settledBottomDp = halfDp
-        animateTo(halfPx)
-    }
-    val sheetHeightDp = with(density) { rawHeightPx.coerceIn(collapsedPx, expandedPx).toDp() }
-    val mapBottomDp = minOf(sheetHeightDp, halfDp)
-
-    val nestedScroll = remember(collapsedPx, expandedPx, halfPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val delta = available.y
-                if (delta < 0f && rawHeightPx < expandedPx - 0.5f) {
-                    settleJob?.cancel()
-                    val next = (rawHeightPx - delta).coerceAtMost(expandedPx)
-                    val consumedY = rawHeightPx - next
-                    rawHeightPx = next
-                    return Offset(0f, consumedY)
-                }
-                return Offset.Zero
-            }
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val delta = available.y
-                if (delta > 0f && rawHeightPx > collapsedPx + 0.5f) {
-                    settleJob?.cancel()
-                    val next = (rawHeightPx - delta).coerceAtLeast(collapsedPx)
-                    val consumedY = rawHeightPx - next
-                    rawHeightPx = next
-                    return Offset(0f, consumedY)
-                }
-                return Offset.Zero
-            }
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) {
-                    settle(available.y)
-                    return available
-                }
-                return Velocity.Zero
-            }
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if ((rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) || (available.y > 600f && rawHeightPx > collapsedPx + 1f)) {
-                    settle(available.y)
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     var headphonesConnected by remember { mutableStateOf(isHeadphonesConnected(audio)) }
     DisposableEffect(audio) {
@@ -246,8 +155,111 @@ private fun App(vm: AppViewModel = viewModel()) {
         onDispose { audio.unregisterAudioDeviceCallback(cb) }
     }
 
+    val baseScreen = s.stack.lastOrNull { it !is Screen.Search && it !in setOf(Screen.Plan, Screen.Cities, Screen.Settings, Screen.Notices) } ?: Screen.Home
+    val sheetKey: Any = when (baseScreen) {
+        is Screen.PlaceView -> Triple("place", baseScreen.place.lat, baseScreen.place.lon)
+        else -> baseScreen
+    }
+    var pickingLook by remember { mutableStateOf(false) }
+
     val covered = s.screen is Screen.Search || s.screen in setOf(Screen.Plan, Screen.Cities, Screen.Settings, Screen.Notices)
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val collapsedDp = minOf(98.dp + navBarBottom, maxHeight * 0.45f)
+        val expandedDp = maxOf(collapsedDp, when (baseScreen) {
+            is Screen.PlaceView -> 190.dp + navBarBottom
+            else -> maxHeight * 0.82f
+        })
+        val halfDp = when (baseScreen) {
+            is Screen.PlaceView -> 190.dp + navBarBottom
+            Screen.Home -> maxHeight * 0.46f
+            else -> maxHeight * 0.5f
+        }.coerceIn(collapsedDp, expandedDp)
+        val collapsedPx = with(density) { collapsedDp.toPx() }
+        val halfPx = with(density) { halfDp.toPx() }
+        val expandedPx = with(density) { expandedDp.toPx() }
+
+        val scope = rememberCoroutineScope()
+        var rawHeightPx by remember { mutableFloatStateOf(halfPx) }
+        var settledBottomDp by remember { mutableStateOf(halfDp) }
+        var settleJob by remember { mutableStateOf<Job?>(null) }
+        fun syncSettled() {
+            settledBottomDp = minOf(with(density) { rawHeightPx.coerceIn(collapsedPx, expandedPx).toDp() }, halfDp)
+        }
+        fun animateTo(target: Float) {
+            val clamped = target.coerceIn(collapsedPx, expandedPx)
+            settledBottomDp = minOf(with(density) { clamped.toDp() }, halfDp)
+            settleJob?.cancel()
+            settleJob = scope.launch {
+                animate(rawHeightPx, clamped, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ ->
+                    rawHeightPx = v
+                }
+            }
+        }
+        fun settle(velocityY: Float = 0f) {
+            val detents = listOf(collapsedPx, halfPx, expandedPx).distinct().sorted()
+            val current = rawHeightPx.coerceIn(collapsedPx, expandedPx)
+            val target = when {
+                velocityY > 500f -> detents.lastOrNull { it < current - 8f } ?: detents.first()
+                velocityY < -500f -> detents.firstOrNull { it > current + 8f } ?: detents.last()
+                else -> detents.minByOrNull { kotlin.math.abs(it - current) } ?: halfPx
+            }
+            animateTo(target)
+        }
+        LaunchedEffect(sheetKey) {
+            animateTo(halfPx)
+        }
+        LaunchedEffect(collapsedPx, expandedPx) {
+            rawHeightPx = rawHeightPx.coerceIn(collapsedPx, expandedPx)
+            syncSettled()
+        }
+        val sheetHeightDp = with(density) { rawHeightPx.coerceIn(collapsedPx, expandedPx).toDp() }
+        val mapBottomDp = minOf(sheetHeightDp, halfDp)
+
+        val nestedScroll = remember(collapsedPx, expandedPx, halfPx) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    val delta = available.y
+                    if (delta < 0f && rawHeightPx < expandedPx - 0.5f) {
+                        settleJob?.cancel()
+                        val next = (rawHeightPx - delta).coerceAtMost(expandedPx)
+                        val consumedY = rawHeightPx - next
+                        rawHeightPx = next
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    val delta = available.y
+                    if (delta > 0f && rawHeightPx > collapsedPx + 0.5f) {
+                        settleJob?.cancel()
+                        val next = (rawHeightPx - delta).coerceAtLeast(collapsedPx)
+                        val consumedY = rawHeightPx - next
+                        rawHeightPx = next
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) {
+                        settle(available.y)
+                        return available
+                    }
+                    syncSettled()
+                    return Velocity.Zero
+                }
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if ((rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) || (available.y > 600f && rawHeightPx > collapsedPx + 1f)) {
+                        settle(available.y)
+                    } else {
+                        syncSettled()
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
         // Tam sayfa açıkken ekran okuyucu alttaki haritayı ve ana ekranı okumasın.
         Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
             TransitMap(s, locate, settledBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops) { vm.push(Screen.PlaceView(it)) }
@@ -354,7 +366,7 @@ private fun App(vm: AppViewModel = viewModel()) {
             }
         }
         when (val screen = s.screen) {
-            is Screen.Search -> SearchScreen(screen.target, s, vm)
+            is Screen.Search -> key(screen.target) { SearchScreen(screen.target, s, vm) }
             Screen.Plan -> PlanScreen(s, vm, need, askLocation)
             Screen.Cities -> CitiesScreen(s, vm)
             Screen.Settings -> SettingsScreen(s, vm)

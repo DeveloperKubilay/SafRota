@@ -50,6 +50,8 @@ class JourneyService : Service() {
     private val keep by lazy { java.io.File(filesDir, "yolculuk.json") }
     private var wake: PowerManager.WakeLock? = null
     private var ending = false
+    private var destroyed = false
+    private var focus: AudioFocusRequest? = null
     private val manager by lazy { getSystemService(NOTIFICATION_SERVICE) as NotificationManager }
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
@@ -57,18 +59,27 @@ class JourneyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) { finish(); return START_NOT_STICKY }
+        manager.createNotificationChannel(NotificationChannel(ONGOING, "Yolculuk takibi", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(ALERTS, "İnme uyarıları", NotificationManager.IMPORTANCE_HIGH).apply {
+            enableVibration(true)
+            vibrationPattern = BUZZ
+        })
         // Telefon servisi kapattıysa Android onu boş istekle yeniden açar; yolculuk diskten sürer.
         val fresh = pending
         val saved = if (fresh == null) runCatching { AppJson.decodeFromString(Kept.serializer(), keep.readText()) }.getOrNull() else null
         val route = fresh ?: saved?.route?.takeIf(::current)
         val aboard = if (fresh != null) pendingAboard else false
         pending = null
-        if (route == null) { finish(); return START_NOT_STICKY }
-        manager.createNotificationChannel(NotificationChannel(ONGOING, "Yolculuk takibi", NotificationManager.IMPORTANCE_LOW))
-        manager.createNotificationChannel(NotificationChannel(ALERTS, "İnme uyarıları", NotificationManager.IMPORTANCE_HIGH).apply {
-            enableVibration(true)
-            vibrationPattern = BUZZ
-        })
+        if (route == null) {
+            runCatching {
+                val n = Notification.Builder(this, ONGOING).setSmallIcon(R.drawable.ic_directions).setContentTitle("SafRota").build()
+                if (Build.VERSION.SDK_INT >= 29 && locator.allowed()) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                else startForeground(1, n)
+            }
+            finish()
+            return START_NOT_STICKY
+        }
+        destroyed = false
         val j = Journey(route, System.currentTimeMillis(), aboard)
         if (saved != null) j.resume(saved.leg, saved.riding)
         journey = j
@@ -86,7 +97,12 @@ class JourneyService : Service() {
             return START_NOT_STICKY
         }
         scope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
-        if (tts == null) tts = TextToSpeech(this) { ok -> ttsReady = ok == TextToSpeech.SUCCESS && (tts?.setLanguage(TR) ?: -1) >= 0; unsaid?.let { speak(it) }; unsaid = null }
+        if (tts == null) tts = TextToSpeech(this) { ok ->
+            if (destroyed) return@TextToSpeech
+            ttsReady = ok == TextToSpeech.SUCCESS && (tts?.setLanguage(TR) ?: -1) >= 0
+            unsaid?.let { speak(it) }
+            unsaid = null
+        }
         if (saved != null) manager.cancel(2) // "takip durdu" uyarısı artık geçersiz
         ending = false
         // Tünelde konum gelmezken işlemci uyursa tahmin durur; yolculuk süresiyle sınırlı uyanık tut.
@@ -132,6 +148,7 @@ class JourneyService : Service() {
         val api = api(this)
         val told = HashSet<String>()
         while (true) {
+            if (j.state.done) return
             if (route.legs.drop(j.state.leg).none { it.isRide && it.mode == "bus" && it.lineId != null }) return
             val i = route.legs.indices.firstOrNull { it >= j.state.leg && route.legs[it].isRide } ?: return
             val leg = route.legs[i]
@@ -139,7 +156,7 @@ class JourneyService : Service() {
             if (j.state.riding || leg.mode != "bus" || leg.lineId == null || !soon) { delay(15_000); continue }
             try {
                 val near = api.arrivals(leg, null).rows.filter { it.source == "live" && (it.stopsAway ?: 9) in 0..2 && "$i/${it.line}" !in told }.distinctBy { it.line }.take(3)
-                if (near.isNotEmpty() && !j.state.riding) {
+                if (near.isNotEmpty() && !j.state.riding && !j.state.done) {
                     near.forEach { told += "$i/${it.line}" }
                     val n = near.minOf { it.stopsAway ?: 0 }
                     handle(route, listOf(Alert("${near.joinToString(" ve ") { it.line }} yaklaşıyor", if (n < 2) "${leg.from.name} durağına geliyor." else "${leg.from.name} durağına $n durak kaldı.", true)))
@@ -158,6 +175,7 @@ class JourneyService : Service() {
     }
 
     private fun handle(route: Route, alerts: List<Alert>) {
+        if (destroyed) return
         val j = journey ?: return
         // Yeni araca binildi: önceki aracın "sıradaki durakta in" uyarısı ekranda kalıp yanıltmasın.
         val was = active.value?.state
@@ -209,40 +227,56 @@ class JourneyService : Service() {
 
     private fun open() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
 
+    private fun abandonFocus() {
+        focus?.let { audio.abandonAudioFocusRequest(it) }
+        focus = null
+    }
+
     /** Yalnız kulaklık takılıyken konuşur; otobüste hoparlörden bağırmaz. */
     private fun speak(text: String) {
-        if (!Store(this).read().voice || !isHeadphonesConnected(audio)) return
+        if (destroyed || !Store(this).read().voice || !isHeadphonesConnected(audio)) return
         if (!ttsReady) { unsaid = text; return }
+        abandonFocus()
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
         tts?.apply {
             setAudioAttributes(attrs)
             setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) = Unit
-                override fun onDone(id: String?) { audio.abandonAudioFocusRequest(focus) }
-                @Deprecated("Eski Android sürümleri çağırır") override fun onError(id: String?) { audio.abandonAudioFocusRequest(focus) }
+                override fun onDone(id: String?) { if (focus === req) abandonFocus() }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) { if (focus === req) abandonFocus() }
+                @Deprecated("Eski Android sürümleri çağırır") override fun onError(id: String?) { if (focus === req) abandonFocus() }
             })
             // Telefon görüşmesi sırasında odak verilmez; araya girip konuşma, titreşim yeter.
-            if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
-            speak(text, TextToSpeech.QUEUE_FLUSH, null, "safrota")
+            if (audio.requestAudioFocus(req) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+            focus = req
+            if (speak(text, TextToSpeech.QUEUE_FLUSH, null, "safrota") == TextToSpeech.ERROR) abandonFocus()
         }
     }
 
     private fun finish() {
         keep.delete()
+        abandonFocus()
         wake?.takeIf { it.isHeld }?.release()
         wake = null
         active.value = null
         step = null
         back = null
+        journey = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        destroyed = true
+        abandonFocus()
+        step = null
+        back = null
+        journey = null
         scope.cancel()
         tts?.shutdown()
         wake?.takeIf { it.isHeld }?.release()
+        wake = null
         active.value = null
     }
 

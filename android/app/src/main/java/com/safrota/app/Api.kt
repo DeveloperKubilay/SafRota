@@ -100,9 +100,9 @@ class Api(private val open: (String) -> InputStream?, private val iett: Iett = I
     suspend fun board(id: String, only: Set<String>? = null, early: (Board) -> Unit = {}): Board {
         val b = own(id) { it.board(id) }
         val ask = b.ask.filter { only == null || it in only }.take(4)
-        if (id.startsWith("izmir-otobus")) { early(b); return izmir(id)?.let { live -> own(id) { it.board(id, coming = live) } } ?: b }
-        if (ask.isEmpty() || !id.startsWith("istanbul")) return b.copy(live = if (id.startsWith("istanbul")) b.live else "none")
-        early(b)
+        if (id.startsWith("izmir-otobus")) { early(b.copy(live = "none")); return izmir(id)?.let { live -> own(id) { it.board(id, coming = live) } } ?: b }
+        if (ask.isEmpty() || !id.startsWith("istanbul")) return b.copy(live = "none")
+        early(b.copy(live = "none"))
         val buses = iett.fleet(ask, only != null).ifEmpty { return b }
         return own(id) { it.board(id, buses) }
     }
@@ -112,9 +112,9 @@ class Api(private val open: (String) -> InputStream?, private val iett: Iett = I
         val from = l.from.id.orEmpty(); val to = l.to.id.orEmpty(); val line = l.lineId.orEmpty(); val after = epoch(since)
         val a = own(from) { it.arrivals(from, to, line, after) }
         val ask = a.ask.take(3).ifEmpty { return a }
-        if (from.startsWith("izmir-otobus")) { early(a); return izmir(from)?.let { live -> own(from) { it.arrivals(from, to, line, after, coming = live) } } ?: a }
+        if (from.startsWith("izmir-otobus")) { early(a.copy(live = "none")); return izmir(from)?.let { live -> own(from) { it.arrivals(from, to, line, after, coming = live) } } ?: a }
         if (!from.startsWith("istanbul")) return a.copy(live = "none")
-        early(a)
+        early(a.copy(live = "none"))
         val buses = iett.fleet(ask).ifEmpty { return a }
         return own(from) { it.arrivals(from, to, line, after, buses) }
     }

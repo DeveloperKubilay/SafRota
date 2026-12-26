@@ -57,4 +57,8 @@ class CepTest {
     @Test fun `butun sehirler okunur`() {
         for (f in File("src/main/assets/cep").listFiles()!!.filter { it.extension == "cep" }) f.inputStream().use { assertTrue(f.name, Cep(it).patterns.isNotEmpty()) }
     }
+
+    @Test fun `bos arama cokmeden bos liste doner`() {
+        assertTrue(Local(cep) { at(9) }.search("   ", kuyubasi).isEmpty())
+    }
 }

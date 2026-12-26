@@ -173,18 +173,27 @@ fun rideOn(l: LineDetail, dir: Direction, from: Int, to: Int, now: Long): Route 
 /** Durağa gelen araç. [stopsAway] eksi ise araç durağı geçmiştir. */
 data class Approach(val vehicle: Vehicle, val stop: StopRef, val stopsAway: Int, val minutes: Int, val walk: Double?, val nextMinutes: Int? = null)
 
-/** Yönünü bildirmeyen araçların yönü, iki konum arasında ilk yönün çizgisinde ileri mi geri mi gittiğinden bulunur. */
+/** Yönünü bildirmeyen araçların yönü, iki konum arasında güzergâh çizgilerinde ileri gidişinden bulunur. */
 fun withDirections(l: LineDetail, now: List<Vehicle>, before: List<Vehicle>): List<Vehicle> {
     if (now.all { it.dir != null }) return now
-    val d = l.dirs.firstOrNull() ?: return now
-    val track = Track(decode(d.shape).ifEmpty { d.stops.map { LatLon(it.lat, it.lon) } })
+    val d0 = l.dirs.firstOrNull() ?: return now
+    val t0 = Track(decode(d0.shape).ifEmpty { d0.stops.map { LatLon(it.lat, it.lon) } })
+    val d1 = l.dirs.getOrNull(1)
+    val t1 = d1?.let { Track(decode(it.shape).ifEmpty { it.stops.map { s -> LatLon(s.lat, s.lon) } }) }
     val old = before.associateBy { it.id }
     return now.map { v ->
         val o = old[v.id]
         if (v.dir != null || o == null) return@map v
-        val a = track.project(o.lat, o.lon); val b = track.project(v.lat, v.lon)
-        if (a == null || b == null || a.second > 150 || b.second > 150) v
-        else if (b.first - a.first > 40) v.copy(dir = "G") else if (a.first - b.first > 40) v.copy(dir = "D") else v.copy(dir = o.dir)
+        val a0 = t0.project(o.lat, o.lon); val b0 = t0.project(v.lat, v.lon)
+        if (a0 != null && b0 != null && a0.second <= 150 && b0.second <= 150) {
+            if (b0.first - a0.first > 40) return@map v.copy(dir = "G")
+            if (a0.first - b0.first > 40) return@map v.copy(dir = "D")
+        }
+        val a1 = t1?.project(o.lat, o.lon); val b1 = t1?.project(v.lat, v.lon)
+        if (a1 != null && b1 != null && a1.second <= 150 && b1.second <= 150 && b1.first - a1.first > 40) {
+            return@map v.copy(dir = "D")
+        }
+        v.copy(dir = o.dir)
     }
 }
 

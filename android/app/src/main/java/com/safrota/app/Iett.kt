@@ -64,8 +64,11 @@ class Iett(private val now: () -> Long = System::currentTimeMillis, private val 
     }
 
     /** Hat numarası -> otobüsler. */
-    suspend fun fleet(lines: List<String>, spare: Boolean = false): Map<String, List<Vehicle>> =
-        now().let { t -> buses(lines, spare).mapValues { (_, b) -> b.first.mapNotNull { vehicle(it as JsonObject, t) } } }
+    suspend fun fleet(lines: List<String>, spare: Boolean = false): Map<String, List<Vehicle>> {
+        val got = buses(lines, spare)
+        val t = now()
+        return got.mapValues { (_, b) -> b.first.mapNotNull { vehicle(it as JsonObject, t) } }
+    }
 
     /** Haritada gösterilecek otobüsler. */
     suspend fun vehicles(line: String, spare: Boolean = false): Vehicles? {
