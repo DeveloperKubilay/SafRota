@@ -1,0 +1,68 @@
+package com.safrota.app
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** Uygulamanın içindeki gerçek veriyle, hiç ağ olmadan. */
+class ApiTest {
+    private val open = { n: String -> File("src/main/assets/cep/$n").takeIf { it.exists() }?.inputStream() }
+    private val none = Iett(post = { throw java.io.IOException("ağ yok") })
+    private var clock = Cep(open("istanbul.cep")!!).let { (it.firstDay + 5) * 86_400_000L + 6 * 3_600_000L } // 09:00
+    private fun api(izmir: Izmir = Izmir(get = { throw java.io.IOException("ağ yok") })) = Api(open, none, izmir) { clock }
+    private val kuyubasi = LatLon(40.9861, 29.0480)
+
+    @Test fun `her sehir acilir, hatlari ve panolari calisir`() = runBlocking {
+        val api = api()
+        for (c in api.cities()) {
+            val stops = api.stops(c.id).second; val lines = api.lines(c.id); api.network(c.id)
+            assertTrue(c.id, stops.isNotEmpty() && lines.isNotEmpty())
+            for (l in lines) assertEquals(l.id, api.line(l.id).id)
+            val l = lines.maxBy { it.today }
+            assertTrue(c.id, api.times(l.id, 0).times.isNotEmpty() || l.noSchedule)
+            assertTrue(c.id, api.stop(stops[stops.size / 2].id).name.isNotEmpty())
+        }
+    }
+
+    @Test fun `saatler dosyanin sonundan bir yil sonra da var`() = runBlocking {
+        clock += 371 * 86_400_000L
+        assertTrue(api().plan("istanbul", Place("", 40.9861, 29.0480), Place("", 41.0370, 28.9850), null, false).routes.isNotEmpty())
+    }
+
+    @Test fun `yururken sokaktan gidilir`() = runBlocking {
+        val s = Streets(open)
+        val (m, line) = s.walk(kuyubasi, LatLon(40.9905, 29.0290), 4000.0)!! // Söğütlüçeşme
+        assertTrue("$m", m in 1650.0..2600.0 && line.size > 10)
+        assertEquals(m, line.zipWithNext { a, b -> meters(a.lat, a.lon, b.lat, b.lon) }.sum(), m * 0.03)
+        assertTrue(s.walk(LatLon(41.0330, 28.9385), LatLon(41.0395, 28.9490), 3240.0).let { it == null || it.first > 1800 }) // Haliç'in karşısı
+    }
+
+    @Test fun `yer aramasi`() = runBlocking {
+        val api = api(); suspend fun first(q: String) = api.search("istanbul", q, kuyubasi)
+        for ((q, want) in listOf("ikea" to "ikea", "taksim meydani" to "taksim", "topkapı üniversitesi altunizade" to "altunizade", "capitol" to "capitol", "bagdat caddesi" to "bagdat", "kadikoy" to "kadikoy", "galatasary lisesi" to "galatasaray"))
+            assertTrue(q, first(q).take(3).any { want in fold(it.name) })
+        assertTrue(first("eczane").let { l -> l.size == 15 && meters(kuyubasi.lat, kuyubasi.lon, l[0].lat, l[0].lon) < 500 })
+        assertTrue(first("qwxzqwxz").isEmpty())
+        assertTrue(api.shops(4098, 2904).size > 20); assertTrue(api.name("istanbul", 40.9861, 29.0480)!!.isNotEmpty())
+    }
+
+    @Test fun `izmir canli`() = runBlocking {
+        assertEquals(38.39848167, parseIzmirVehicles("""{"HatOtobusKonumlari":[{"KoorX":"38,39848167","KoorY":"27,13384167","OtobusId":10014}],"HataVarMi":false}""")[0].lat, 1e-6)
+        val cep = Cep(open("izmir.cep")!!)
+        val p = cep.patterns.first { cep.lines[it.line].mode == "bus" && it.stops.size > 12 }; val l = cep.lines[p.line]
+        val live = api(Izmir(get = { """[{"KalanDurakSayisi":3,"HattinYonu":1,"HatNumarasi":${l.short},"HatAdi":"A - B","OtobusId":1}]""" }))
+        val b = live.board(cep.ids[p.stops[8]])
+        assertTrue(b.live == "ok" && b.rows.any { it.source == "live" && it.stopsAway == 3 && it.line == l.short })
+        assertEquals("failed", api().board(cep.ids[p.stops[8]]).live)
+    }
+
+    @Test fun `duyurular`() {
+        assertEquals("Güzergahtaki yoğun trafik nedeniyle seferlerine", sentence("GÜZERGAHTAKI YOGUN TRAFIK NEDENIYLE SEFERLERINE"))
+        val row = { t: String -> """{"HATKODU":"30M","MESAJ":"$t","GUNCELLEME_SAATI":"Kayit Saati: 06:10"}""" }
+        val list = iettNotices("<GetDuyurular_jsonResult>[${row("BESIKTAS PERONLAR dan Saat 07:33 de hareket etmesi planlanan seferimiz  çesitli nedenlerle yapilamayacaktir.")},${row("BESIKTAS PERONLAR dan Saat 06:35 de hareket etmesi planlanan seferimiz  çesitli nedenlerle yapilamayacaktir.")},${row("Bagdat caddesi kapalıdır, güzergah dısına çıkar")}]</GetDuyurular_jsonResult>", speller(listOf("Beşiktaş Peronlar", "Bağdat Caddesi")))
+        assertEquals(listOf("Bugün yapılmayacak seferler: Beşiktaş Peronlar kalkışlı 06:35, 07:33.", "Bağdat caddesi kapalıdır, güzergah dışına çıkar"), list.map { it.text })
+        assertEquals("T3", metroNotices("""{"Data":[{"Description":"Kapalı.","IsActive":true,"LineName":"T3","UpdateDate":"2026-10-19T07:44"},{"IsActive":false,"LineName":"M1"}]}""").single().line)
+    }
+}

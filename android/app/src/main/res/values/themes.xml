@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SafRota" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/zemin</item>
+    </style>
+    <color name="brand">#1C45C2</color>
+    <color name="zemin">#EEF1F6</color>
+</resources>

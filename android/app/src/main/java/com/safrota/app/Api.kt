@@ -1,0 +1,161 @@
+package com.safrota.app
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.lang.ref.SoftReference
+import java.util.zip.GZIPInputStream
+import kotlin.math.roundToInt
+
+@Serializable private data class StopGeometry(val coordinates: List<Double>)
+@Serializable private data class StopProps(val id: String, val name: String, val mode: String = "bus", val code: String = "")
+@Serializable private data class StopFeature(val geometry: StopGeometry, val properties: StopProps)
+@Serializable private data class Stops(val features: List<StopFeature>)
+
+/** Ekrana yazılacak neden: internet varken "internetini kontrol et" denmez. */
+fun reason(e: Throwable): String = when (e) {
+    is java.net.UnknownHostException, is java.net.NoRouteToHostException -> "İnternet bağlantını kontrol et."
+    is java.net.SocketTimeoutException -> "Belediyenin servisi geç yanıt verdi."
+    else -> "Belediyenin servisi yanıt vermedi."
+}
+
+fun api(context: Context): Api = Api.shared ?: synchronized(Api) {
+    val app = context.applicationContext
+    Api.shared ?: Api({ name ->
+        val local = File(app.filesDir, "cep/$name")
+        if (local.isFile) runCatching { local.inputStream() }.getOrNull()
+        else runCatching { app.assets.open("cep/$name") }.getOrNull()
+    }).also { Api.shared = it }
+}
+
+/**
+ * Uygulamanın veri katmanı. Saatler, duraklar, sokaklar ve yerler telefonda tutulur (önce filesDir/cep, yoksa APK içi);
+ * güncellemeler GitHub'dan, harita karoları OpenFreeMap'ten, canlı otobüs ve duyurular ise doğrudan belediyelerden alınır.
+ */
+class Api(private val open: (String) -> InputStream?, private val iett: Iett = Iett.shared, private val izmir: Izmir = Izmir.shared, private val now: () -> Long = System::currentTimeMillis) {
+    private val streets = Streets(open)
+    private val places = Places(open)
+    private var held: Pair<String, Local>? = null
+    private val packs = HashMap<String, SoftReference<Map<String, String>>>()
+
+    /** İndirilen güncel veri paketlerinin bellekteki eski kopyalarını temizler. */
+    fun invalidate() {
+        synchronized(this) { held = null }
+        synchronized(packs) { packs.clear() }
+        places.clear()
+        streets.clear()
+    }
+
+    private fun read(name: String): String = GZIPInputStream(open("$name.z") ?: throw IOException("$name yok")).bufferedReader().use { it.readText() }
+    private suspend inline fun <reified T> load(name: String): T = withContext(Dispatchers.Default) { AppJson.decodeFromString<T>(read(name)) }
+
+    suspend fun cities(): List<City> = load<Cities>("cities").cities
+    suspend fun lines(city: String): List<LineBrief> = load<Lines>("${city}_lines").lines
+    suspend fun network(city: String): Network = load("${city}_network")
+    /** Haritaya verilecek ham GeoJSON ve aranabilir liste. */
+    suspend fun stops(city: String): Pair<String, List<StopPlace>> = withContext(Dispatchers.Default) {
+        val text = read("${city}_stops")
+        text to AppJson.decodeFromString<Stops>(text).features.map { val p = it.properties; StopPlace(p.id, p.name, it.geometry.coordinates[1], it.geometry.coordinates[0], p.mode, p.code, fold(p.name)) }
+    }
+
+    suspend fun notices(city: String): List<Notice> = if (city == "istanbul") istanbulNotices(trips(city).cep.names.toList()) else emptyList()
+
+    suspend fun line(id: String): LineDetail = withContext(Dispatchers.Default) {
+        val city = cityOf(id)
+        val pack = synchronized(packs) { packs[city]?.get() ?: read("${city}_pack").lineSequence().filter { it.startsWith("{\"id\":\"") }.associateBy { it.substring(7, it.indexOf('"', 7)) }.also { packs[city] = SoftReference(it) } }
+        AppJson.decodeFromString<LineDetail>(pack[id] ?: throw IOException("hat yok: $id"))
+    }
+
+    /** Şehrin seferleri; bellekte tek şehir durur. */
+    private suspend fun trips(city: String): Local = withContext(Dispatchers.IO) {
+        synchronized(this@Api) { held?.takeIf { it.first == city }?.second ?: Local(Cep(open("$city.cep") ?: throw IOException("$city yok")), now).also { held = city to it } }
+    }
+    private suspend fun <T : Any> own(id: String, ask: suspend (Local) -> T?): T = trips(cityOf(id)).let { l -> withContext(Dispatchers.Default) { ask(l) } } ?: throw IOException("durak yok: $id")
+
+    /** Saatlerin hazırlandığı gün. */
+    suspend fun made(city: String): java.time.LocalDate = trips(city).cep.made
+
+    suspend fun times(id: String, dir: Int): Times = own(id) { it.times(line(id), dir) }
+    suspend fun stop(id: String): StopInfo = own(id) { it.stop(id) }
+
+    suspend fun vehicles(l: LineDetail, spare: Boolean = false): Vehicles = when {
+        l.id.startsWith("istanbul-iett") -> iett.vehicles(l.short, spare) ?: throw IOException("İETT yanıt vermedi")
+        l.id.startsWith("izmir-otobus") -> izmir.vehicles(l.short)
+        else -> Vehicles()
+    }
+
+    /** İzmir'in canlı satırları; servis yanıt vermezse null. */
+    private suspend fun izmir(id: String): List<Izmir.Coming>? = if (!id.startsWith("izmir-otobus")) null else
+        try { izmir.coming(own(id) { it.stop(id) }.code.orEmpty()) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+
+    /** [early]: tarife, canlı konum beklenirken hemen gösterilsin diye. [only]: yalnız bu hatların yeri sorulur. */
+    suspend fun board(id: String, only: Set<String>? = null, early: (Board) -> Unit = {}): Board {
+        val b = own(id) { it.board(id) }
+        val ask = b.ask.filter { only == null || it in only }.take(4)
+        if (id.startsWith("izmir-otobus")) { early(b); return izmir(id)?.let { live -> own(id) { it.board(id, coming = live) } } ?: b }
+        if (ask.isEmpty() || !id.startsWith("istanbul")) return b.copy(live = if (id.startsWith("istanbul")) b.live else "none")
+        early(b)
+        val buses = iett.fleet(ask, only != null).ifEmpty { return b }
+        return own(id) { it.board(id, buses) }
+    }
+
+    /** Binilecek durağa geliş saatleri. */
+    suspend fun arrivals(l: Leg, since: String?, early: (Arrivals) -> Unit = {}): Arrivals {
+        val from = l.from.id.orEmpty(); val to = l.to.id.orEmpty(); val line = l.lineId.orEmpty(); val after = epoch(since)
+        val a = own(from) { it.arrivals(from, to, line, after) }
+        val ask = a.ask.take(3).ifEmpty { return a }
+        if (from.startsWith("izmir-otobus")) { early(a); return izmir(from)?.let { live -> own(from) { it.arrivals(from, to, line, after, coming = live) } } ?: a }
+        if (!from.startsWith("istanbul")) return a.copy(live = "none")
+        early(a)
+        val buses = iett.fleet(ask).ifEmpty { return a }
+        return own(from) { it.arrivals(from, to, line, after, buses) }
+    }
+
+    /** Ana ekrandaki durakların ilk üçer kalkışı. */
+    suspend fun boards(ids: List<String>): Map<String, List<BoardRow>> = ids.mapNotNull { id -> try { id to own(id) { it.board(id) }.rows.take(3) } catch (e: IOException) { null } }.toMap()
+
+    suspend fun plan(city: String, from: Place, to: Place, time: String?, arriveBy: Boolean, walk: Int? = null): Plan = withContext(Dispatchers.Default) {
+        val a = LatLon(from.lat, from.lon); val z = LatLon(to.lat, to.lon); val at = epoch(time) ?: now()
+        val l = trips(city); val c = l.cep
+        val limit = (walk ?: 1200).coerceIn(300, 2400)
+        val (near, far) = coroutineScope {
+            listOf(a, z).map { p -> async { streets.near(p, limit, c.ids.indices.filter { Math.abs(c.lat[it] - p.lat) < 0.03 && Math.abs(c.lon[it] - p.lon) < 0.04 }.map { StopRef(c.ids[it], c.names[it], c.lat[it], c.lon[it]) })?.ifEmpty { null } } }.awaitAll()
+        }
+        val foot = streets.walk(a, z, 2700 * PACE)
+        val p = l.plan(a, z, at, arriveBy, walk, near, far, foot?.let { (it.first / PACE).roundToInt() })
+        p.copy(routes = p.routes.map { drawn(it) }, walk = p.walk?.let { w -> if (foot == null) w else w.copy(legs = w.legs.map { it.copy(shape = encode(foot.second)) }) })
+    }
+
+    /** Araçların yolu, hattın haritadaki çizgisinden kesilir. */
+    private suspend fun drawn(r: Route) = r.copy(legs = r.legs.map { l ->
+        if (!l.isRide || l.lineId == null) l
+        else l.copy(shape = runCatching { l.by(line(l.lineId))?.shape }.getOrNull()?.takeIf { it.points.isNotEmpty() } ?: encode((listOf(l.from) + l.stops + l.to).map { LatLon(it.lat, it.lon) }))
+    })
+
+    /** Yürüyüşlerin sokaktan çizgisi; yol yoksa düz çizgi kalır. */
+    suspend fun walks(r: Route): Route = withContext(Dispatchers.Default) {
+        r.copy(legs = r.legs.map { l ->
+            if (l.isRide || l.shape.points.isNotEmpty()) l
+            else streets.walk(LatLon(l.from.lat, l.from.lon), LatLon(l.to.lat, l.to.lon), 4000.0)?.let { l.copy(shape = encode(it.second)) } ?: l
+        })
+    }
+
+    suspend fun search(city: String, q: String, near: LatLon): List<Place> = withContext(Dispatchers.Default) { places.search(q, near, trips(city).search(q, near)) }
+    /** Haritaya yaklaşınca görünen dükkânlar; [y] ve [x] derecenin yüzde biri. */
+    suspend fun shops(y: Int, x: Int): List<Place> = withContext(Dispatchers.Default) { places.square(y, x) }
+    suspend fun name(city: String, lat: Double, lon: Double): String? = withContext(Dispatchers.Default) { places.name(lat, lon) ?: trips(city).nearest(lat, lon) }
+
+    companion object {
+        @Volatile internal var shared: Api? = null
+        /** "istanbul-iett_12", "istanbul-iett:bus:19F", "adana_3" -> şehir */
+        private fun cityOf(id: String) = id.takeWhile { it in 'a'..'z' }
+    }
+}
