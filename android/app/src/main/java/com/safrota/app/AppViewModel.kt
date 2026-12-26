@@ -154,7 +154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(cityLoading = false) }
         refreshNearby()
-        viewModelScope.launch { offline.refreshDownloaded(city) }
+        viewModelScope.launch { offline.refreshDownloaded(city.id, _state.value.me) }
         viewModelScope.launch { if (updater.sync(city.id, force = false)) reloadAfterDataUpdate() }
         runCatching { api.notices(city.id) }.onSuccess { n -> _state.update { if (it.city?.id == city.id) it.copy(notices = n) else it } }
     }
@@ -639,7 +639,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun forget(t: Target) { save { if (t == Target.HOME) it.copy(home = null) else it.copy(work = null) } }
     fun setVoice(on: Boolean) = save { it.copy(voice = on) }
     fun setMapLook(look: String) = save { it.copy(mapLook = look) }
-    fun download(city: City) { viewModelScope.launch { offline.download(city) } }
+    fun download(provinceId: String) { viewModelScope.launch { offline.download(provinceId) } }
     fun deleteOffline(id: String) = offline.delete(id)
     fun clearPlaces() = save { it.copy(home = null, work = null, recents = emptyList(), visits = emptyList()) }
 

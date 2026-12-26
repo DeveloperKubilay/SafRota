@@ -182,9 +182,41 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item { SavedPlaceRow("Ev", R.drawable.ic_home, s.saved.home, { vm.push(Screen.Search(Target.HOME)) }, { vm.forget(Target.HOME) }) }
             item { SavedPlaceRow("İş", R.drawable.ic_work_outline, s.saved.work, { vm.push(Screen.Search(Target.WORK)) }, { vm.forget(Target.WORK) }) }
             item { SectionTitle("Çevrimdışı harita") }
-            val shown = s.cities.filter { it.id in offline || it.id == s.city?.id }.filter { it.id != "tcdd" }
-            items(shown, key = { it.id }) { c -> OfflineRow(c, offline[c.id], mapCatalog[c.id], { vm.download(c) }, { vm.deleteOffline(c.id) }) }
-            item { Note("Rota, sefer saatleri ve temel yer araması internetsiz çalışır. Haritayı indirmezsen yalnız baktığın bölgeler anlık çekilir. İstersen şehrin tam haritasını indirip internetsiz kullanabilirsin; indirdiğin şehir yeni sürüm çıkınca Wi-Fi'da güncellenir.") }
+            val pinnedIds = buildSet {
+                addAll(offline.keys)
+                vm.offline.provinceAt(s.me)?.id?.let(::add)
+                provinceOf(s.city?.id)?.let(::add)
+            }
+            val pinned = vm.offline.provinces.filter { it.id in pinnedIds }
+            items(pinned, key = { "pin_${it.id}" }) { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.deleteOffline(p.id) }) }
+            item {
+                var showAllProvinces by rememberSaveable { mutableStateOf(false) }
+                var provinceQuery by rememberSaveable { mutableStateOf("") }
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Choice(if (showAllProvinces) "Gizle" else "Tüm 81 il", showAllProvinces, Modifier.fillMaxWidth(), icon = if (showAllProvinces) R.drawable.ic_expand_more else R.drawable.ic_download) {
+                            showAllProvinces = !showAllProvinces
+                        }
+                    }
+                    if (showAllProvinces) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(sr.sunken).heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                if (provinceQuery.isEmpty()) Text("İl ara (Ankara, Antalya, Trabzon...)", color = sr.muted, style = MaterialTheme.typography.bodyMedium)
+                                BasicTextField(provinceQuery, { provinceQuery = it }, Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyMedium.copy(color = sr.ink), singleLine = true, cursorBrush = SolidColor(sr.cobalt))
+                            }
+                            if (provinceQuery.isNotEmpty()) IconButton({ provinceQuery = "" }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
+                        }
+                        val qFold = fold(provinceQuery.trim())
+                        val others = vm.offline.provinces.filter { p -> p.id !in pinnedIds && (qFold.isEmpty() || qFold in fold(p.name) || qFold in p.id || qFold == p.plate.toString()) }
+                        if (others.isEmpty()) Note("Eşleşen il bulunamadı.")
+                        else others.forEach { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.deleteOffline(p.id) }) }
+                    }
+                }
+            }
+            item { Note("Rota, sefer saatleri ve temel yer araması internetsiz çalışır. Haritayı indirmezsen yalnız baktığın bölgeler anlık çekilir. Türkiye'nin 81 ilinden istediğini tam il sınırıyla indirip internetsiz kullanabilirsin; indirdiğin iller yeni sürüm çıkınca Wi-Fi'da güncellenir.") }
             item { SectionTitle("Sefer ve yer verileri") }
             item {
                 val busy = dataUpdate is DataUpdateState.Checking || dataUpdate is DataUpdateState.Downloading
@@ -251,12 +283,12 @@ private fun SavedPlaceRow(label: String, icon: Int, p: Place?, onChange: () -> U
 }
 
 @Composable
-private fun OfflineRow(c: City, st: OfflineState?, info: MapPackInfo?, onDownload: () -> Unit, onDelete: () -> Unit) {
-    var sure by remember(c.id) { mutableStateOf(false) }
+private fun OfflineRow(p: Province, st: OfflineState?, info: MapPackInfo?, onDownload: () -> Unit, onDelete: () -> Unit) {
+    var sure by remember(p.id) { mutableStateOf(false) }
     val sizeMb = info?.bytes?.takeIf { it > 0 }?.let { maxOf(1L, it / 1_000_000L) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(c.name, style = MaterialTheme.typography.titleSmall)
+            Text(p.name, style = MaterialTheme.typography.titleSmall)
             when (st) {
                 null -> Text(if (sizeMb != null) "İndirilmedi, $sizeMb MB (tüm il)" else "İndirilmedi (tüm il)", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 is OfflineState.Downloading -> LinearProgressIndicator({ st.percent / 100f }, Modifier.fillMaxWidth().padding(top = 8.dp), color = sr.cobalt, trackColor = sr.sunken)
@@ -266,7 +298,7 @@ private fun OfflineRow(c: City, st: OfflineState?, info: MapPackInfo?, onDownloa
         }
         when (st) {
             is OfflineState.Downloading -> { Text("%${st.percent}", Modifier.padding(end = 8.dp), fontFamily = Narrow, style = MaterialTheme.typography.titleSmall); Choice("İptal", false, onClick = onDelete) }
-            is OfflineState.Ready -> if (sure) { Choice("Sil", true) { sure = false; onDelete() }; Spacer(Modifier.width(8.dp)); Choice("Vazgeç", false) { sure = false } } else IconButton({ sure = true }) { Glyph(R.drawable.ic_delete, "${c.name} haritasını sil", tint = sr.muted) }
+            is OfflineState.Ready -> if (sure) { Choice("Sil", true) { sure = false; onDelete() }; Spacer(Modifier.width(8.dp)); Choice("Vazgeç", false) { sure = false } } else IconButton({ sure = true }) { Glyph(R.drawable.ic_delete, "${p.name} haritasını sil", tint = sr.muted) }
             else -> Choice(if (st is OfflineState.Failed) "Tekrar dene" else "İndir", false, icon = R.drawable.ic_download, onClick = onDownload)
         }
     }

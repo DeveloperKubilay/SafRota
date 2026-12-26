@@ -234,9 +234,14 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
 
     var shownStyle by remember { mutableStateOf<String?>(null) }
     val offlineVersion by offline.version.collectAsStateWithLifecycle()
-    LaunchedEffect(map, dark, look, s.city?.id, offlineVersion) {
+    val activeOfflineId = remember(
+        s.city?.id,
+        s.me?.let { (it.lat * 10).toInt() to (it.lon * 10).toInt() },
+        offlineVersion,
+    ) { offline.activeProvinceId(s.city?.id, s.me) }
+    LaunchedEffect(map, dark, look, activeOfflineId) {
         val m = map ?: return@LaunchedEffect
-        val json = offline.style(dark, s.city?.id, look)
+        val json = offline.style(dark, s.city?.id, look, s.me)
         if (json == shownStyle) return@LaunchedEffect
         shownStyle = json
         activeStyle[0] = null
@@ -432,7 +437,7 @@ private fun addLayers(st: Style, dark: Boolean) {
     val bus = if (dark) "#8AA8FF" else "#1C45C2"
     listOf(NET, STOPS, ROUTE, DOTS, ORIGIN, PICKED, VEHICLES, ME, SHOPS).forEach { st.addSource(GeoJsonSource(it, EMPTY)) }
     st.addImage(CONE_IMG, createConeBitmap(dark))
-    val bold = arrayOf("Noto Sans Bold"); val regular = arrayOf("Noto Sans Regular")
+    val bold = arrayOf("NotoSans-Bold"); val regular = arrayOf("NotoSans-Regular")
     // Yer adları hat çizgilerinin üstünde okunur kalsın diye çizgiler ilk yazı katmanının altına girer.
     val firstLabel = st.layers.firstOrNull { it is SymbolLayer }?.id
     fun under(l: org.maplibre.android.style.layers.Layer) = if (firstLabel != null) st.addLayerBelow(l, firstLabel) else st.addLayer(l)

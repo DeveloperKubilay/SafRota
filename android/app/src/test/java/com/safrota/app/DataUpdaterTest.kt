@@ -109,11 +109,27 @@ class DataUpdaterTest {
             val f = File(assets, "sprites/$s")
             assertTrue(f.path, f.isFile && f.length() > 0)
         }
-        val fonts = listOf("Noto Sans Regular", "Noto Sans Bold", "Noto Sans Italic")
-        val ranges = listOf("0-255", "256-511", "512-767", "768-1023", "7680-7935", "8192-8447")
+        val fonts = listOf("NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic")
+        val ranges = listOf("0-255", "256-511", "512-767", "768-1023", "1024-1279", "1536-1791", "7680-7935", "8192-8447", "8448-8703")
         for (font in fonts) for (rng in ranges) {
             val f = File(assets, "glyphs/$font/$rng.pbf")
             assertTrue(f.path, f.isFile && f.length() > 0)
         }
+    }
+
+    @Test fun `81 il resmi sinirlari ve il eslemesi gecerli`() {
+        val raw = File("src/main/assets/iller.json").readText()
+        val list = AppJson.decodeFromString<List<Province>>(raw)
+        assertEquals(81, list.size)
+        assertEquals((1..81).toList(), list.map { it.plate }.sorted())
+        assertEquals(81, list.map { it.id }.toSet().size)
+        for (p in list) {
+            assertEquals(p.id, 4, p.bounds.size)
+            assertTrue(p.id, p.bounds[0] < p.bounds[2] && p.bounds[1] < p.bounds[3])
+        }
+        assertEquals("karabuk", provinceOf("safranbolu"))
+        assertEquals("zonguldak", provinceOf("eregli"))
+        assertEquals(null, provinceOf("tcdd"))
+        assertEquals("istanbul", provinceOf("istanbul"))
     }
 }

@@ -40,6 +40,14 @@ sealed interface OfflineState {
 }
 
 @Serializable private data class TileJson(val tiles: List<String>)
+@Serializable data class Province(val id: String, val plate: Int, val name: String, val bounds: List<Double>)
+
+internal fun provinceOf(cityId: String?): String? = when (cityId) {
+    null, "tcdd" -> null
+    "safranbolu" -> "karabuk"
+    "eregli" -> "zonguldak"
+    else -> cityId
+}
 
 internal fun buildStyleJson(baseJson: String, localPmtilesPath: String?, onlineTilesUrl: String?, look: String): String {
     val root = AppJson.parseToJsonElement(baseJson).jsonObject
@@ -117,6 +125,11 @@ class OfflineMaps(private val context: Context) {
     val catalog: StateFlow<Map<String, MapPackInfo>> = _catalog
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
+    val provinces: List<Province> = runCatching {
+        val raw = context.assets.open("iller.json").bufferedReader().use { it.readText() }
+        val collator = java.text.Collator.getInstance(TR)
+        AppJson.decodeFromString<List<Province>>(raw).sortedWith { a, b -> collator.compare(a.name, b.name) }
+    }.getOrDefault(emptyList())
 
     private val mapsDir = File(context.filesDir, "maps")
     private val prefs = context.getSharedPreferences("harita_pmtiles", Context.MODE_PRIVATE)
@@ -173,6 +186,29 @@ class OfflineMaps(private val context: Context) {
     private fun mapFile(id: String) = File(mapsDir, "$id.pmtiles")
     private fun tmpFile(id: String) = File(mapsDir, "$id.pmtiles.tmp")
 
+    private fun Province.contains(p: LatLon): Boolean =
+        bounds.size == 4 && p.lat in (bounds[0] - 0.02)..(bounds[2] + 0.02) && p.lon in (bounds[1] - 0.02)..(bounds[3] + 0.02)
+
+    private fun Province.bboxArea(): Double =
+        if (bounds.size == 4) (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]) else Double.MAX_VALUE
+
+    fun provinceAt(me: LatLon?): Province? {
+        if (me == null) return null
+        return provinces.filter { it.contains(me) }.minByOrNull { it.bboxArea() }
+    }
+
+    fun activeProvinceId(cityId: String?, me: LatLon?): String? {
+        val preferred = provinceOf(cityId)
+        val downloaded = _state.value.keys.filter { id -> mapFile(id).let { it.isFile && it.length() > 1024 } }.toSet()
+        if (downloaded.isEmpty()) return null
+        if (me != null) {
+            val hits = provinces.filter { it.id in downloaded && it.contains(me) }
+            if (preferred != null && hits.any { it.id == preferred }) return preferred
+            hits.minByOrNull { it.bboxArea() }?.let { return it.id }
+        }
+        return preferred?.takeIf { it in downloaded }
+    }
+
     suspend fun loadCatalog(force: Boolean = false): Map<String, MapPackInfo> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && _catalog.value.isNotEmpty() && now - catalogAt < CATALOG_CACHE_MS) {
@@ -195,18 +231,16 @@ class OfflineMaps(private val context: Context) {
         _catalog.value
     }
 
-    suspend fun download(city: City) {
-        val id = city.id
+    suspend fun download(provinceId: String) {
         synchronized(jobs) {
-            jobs.remove(id)?.cancel()
-            val job = scope.launch { downloadInternal(city) }
-            jobs[id] = job
-            job.invokeOnCompletion { synchronized(jobs) { if (jobs[id] === job) jobs.remove(id) } }
+            jobs.remove(provinceId)?.cancel()
+            val job = scope.launch { downloadInternal(provinceId) }
+            jobs[provinceId] = job
+            job.invokeOnCompletion { synchronized(jobs) { if (jobs[provinceId] === job) jobs.remove(provinceId) } }
         }
     }
 
-    private suspend fun downloadInternal(city: City) {
-        val id = city.id
+    private suspend fun downloadInternal(id: String) {
         put(id, OfflineState.Downloading(0))
         val info = loadCatalog(force = true)[id]
         if (info == null || info.url.isBlank()) {
@@ -287,17 +321,17 @@ class OfflineMaps(private val context: Context) {
         }
     }
 
-    /** Yalnız kullanıcının daha önce elle indirdiği şehir varsa Wi-Fi bağlıyken güncel sürümü kontrol eder. */
-    suspend fun refreshDownloaded(city: City) {
-        val id = city.id
-        if (id == "tcdd" || !mapFile(id).isFile || !isUnmeteredWifi(context)) return
+    /** Yalnız kullanıcının daha önce elle indirdiği il varsa Wi-Fi bağlıyken güncel sürümü kontrol eder. */
+    suspend fun refreshDownloaded(cityId: String?, me: LatLon?) {
+        val id = activeProvinceId(cityId, me) ?: return
+        if (!mapFile(id).isFile || !isUnmeteredWifi(context)) return
         if (_state.value[id] is OfflineState.Downloading) return
         val now = System.currentTimeMillis()
         if (now - prefs.getLong("check_at_$id", 0L) < CHECK_INTERVAL_MS) return
         prefs.edit().putLong("check_at_$id", now).apply()
         val info = loadCatalog(force = true)[id] ?: return
         if (info.v > prefs.getLong("v_$id", 0L) && isUnmeteredWifi(context)) {
-            download(city)
+            download(id)
         }
     }
 
@@ -347,10 +381,10 @@ class OfflineMaps(private val context: Context) {
     }
 
     /** Uygulamadaki stil. İlin PMTiles dosyası telefonda varsa ağa çıkmadan doğrudan diskten okunur. */
-    suspend fun style(dark: Boolean, city: String?, look: String = "auto"): String = withContext(Dispatchers.IO) {
+    suspend fun style(dark: Boolean, city: String?, look: String = "auto", me: LatLon? = null): String = withContext(Dispatchers.IO) {
         val useDark = when (look) { "light" -> false; "dark", "satellite" -> true; else -> dark }
         val raw = context.assets.open(if (useDark) "harita-koyu.json" else "harita-acik.json").bufferedReader().use { it.readText() }
-        val local = city?.let(::mapFile)?.takeIf { it.isFile && it.length() > 1024 }
+        val local = activeProvinceId(city, me)?.let(::mapFile)?.takeIf { it.isFile && it.length() > 1024 }
         if (local != null) {
             return@withContext buildStyleJson(raw, local.absolutePath, null, look)
         }
