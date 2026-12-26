@@ -622,7 +622,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun forget(t: Target) { save { if (t == Target.HOME) it.copy(home = null) else it.copy(work = null) } }
     fun setVoice(on: Boolean) = save { it.copy(voice = on) }
-    fun download(city: City) = offline.download(city)
+    fun setMapLook(look: String) = save { it.copy(mapLook = look) }
+    fun download(city: City) { viewModelScope.launch { offline.download(city) } }
     fun deleteOffline(id: String) = offline.delete(id)
     fun clearPlaces() = save { it.copy(home = null, work = null, recents = emptyList(), visits = emptyList()) }
 

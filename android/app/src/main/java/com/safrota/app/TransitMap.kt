@@ -73,6 +73,8 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     val open by rememberUpdatedState(onShop)
     val pad by rememberUpdatedState(with(density) { bottom.roundToPx() })
     val dark = sr.dark
+    val look = s.saved.mapLook
+    val mapDark = when (look) { "light" -> false; "dark", "satellite" -> true; else -> dark }
     val view = remember { MapView(context).apply { onCreate(null) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
@@ -231,13 +233,13 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
 
     var shownStyle by remember { mutableStateOf<String?>(null) }
     val offlineVersion by offline.version.collectAsStateWithLifecycle()
-    LaunchedEffect(map, dark, s.city?.id, offlineVersion) {
+    LaunchedEffect(map, dark, look, s.city?.id, offlineVersion) {
         val m = map ?: return@LaunchedEffect
-        val json = offline.style(dark, s.city?.id)
+        val json = offline.style(dark, s.city?.id, look)
         if (json == shownStyle) return@LaunchedEffect
         shownStyle = json
         m.setStyle(Style.Builder().fromJson(json)) { st ->
-            addLayers(st, dark)
+            addLayers(st, mapDark)
             if (!headingRef[0].isNaN()) st.getLayer("$ME-cone")?.setProperties(visibility("visible"), iconRotate(headingRef[0]))
             style = st
         }
@@ -310,7 +312,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
             val r = s.route
             if (r != null) r.legs.forEachIndexed { idx, l ->
                 val p = decode(l.shape).ifEmpty { listOf(LatLon(l.from.lat, l.from.lon), LatLon(l.to.lat, l.to.lon)) }
-                val c = if (l.isRide) legHex(r, idx) else if (dark) "#CBD5E1" else "#334155"
+                val c = if (l.isRide) legHex(r, idx) else if (mapDark) "#CBD5E1" else "#334155"
                 if (p.size > 1) lines += line(p).apply { addStringProperty("color", c); addStringProperty("kind", l.kind) }
                 p.mapTo(all) { LatLng(it.lat, it.lon) }
                 if (l.isRide) {

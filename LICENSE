@@ -1,0 +1,51 @@
+SafRota Source-Available License
+Copyright (c) 2026 DeveloperKubilay. All rights reserved.
+
+This software and its associated source code ("SafRota") are made publicly
+available for viewing and inspection only. They are NOT open source.
+
+PERMITTED USE
+-------------
+You may view, read, and clone this repository solely for personal inspection,
+learning, and privacy or security verification.
+
+PROHIBITED USE
+--------------
+Without prior written permission from the copyright holder (DeveloperKubilay),
+you may NOT:
+  - Redistribute or republish this software or its source code, in whole or in part.
+  - Upload or publish builds of this software to Google Play or any other app store.
+  - Sell, rent, lease, sublicense, or commercially exploit this software.
+  - Distribute modified or unmodified copies, APKs, or derivative works.
+
+DISCLAIMER
+----------
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+THIRD-PARTY NOTICES
+-------------------
+Third-party libraries, fonts, icons, and external map or transit datasets
+referenced or bundled by this project remain governed by their own respective
+licenses, including:
+  - MapLibre Native (BSD-2-Clause)
+  - AndroidX / Jetpack Compose / Material Icons (Apache 2.0)
+  - Kotlinx Serialization (Apache 2.0)
+  - Sofia Sans typeface (SIL Open Font License 1.1)
+  - OpenStreetMap contributors (ODbL), OpenMapTiles, OpenFreeMap
+  - Overture Maps Foundation / Foursquare Labs, Inc. (Apache 2.0)
+  - Sentinel-2 cloudless by EOX IT Services GmbH (CC-BY 4.0)
+  - Municipal open transit data portals (IBB/IETT, Metro Istanbul, Izmir ESHOT, etc.)
+
+---
+
+TURKCE OZET (Bilgilendirme Amacli)
+----------------------------------
+Bu yazilim kaynak kodu gorulebilir (source-available) olarak yayinlanmistir,
+ancak acik kaynak lisansli degildir. Kodu incelemek, okumak ve guvenlik/gizlilik
+acisindan denetlemek serbesttir. Telif hakkı sahibinin (DeveloperKubilay) yazili
+izni olmadan uygulamayi veya degistirilmis surumlerini tekrar yayinlamak,
+magazalara (Google Play vb.) yuklemek, satmak veya dagitmak yasaktir.
+Ucuncu parti kutuphaneler, yazi tipleri, simgeler ve harita/ulasim verileri
+kendi lisanslarina tabidir.

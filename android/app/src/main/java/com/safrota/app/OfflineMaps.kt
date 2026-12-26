@@ -8,12 +8,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.offline.OfflineManager
 import org.maplibre.android.offline.OfflineRegion
 import org.maplibre.android.offline.OfflineRegionError
 import org.maplibre.android.offline.OfflineRegionStatus
 import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
+import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.PI
 import kotlin.math.cos
@@ -68,16 +77,23 @@ class OfflineMaps(private val context: Context) {
 
     private suspend fun fetchTilesUrl(): String? = withContext(Dispatchers.IO) {
         val fetched = runCatching {
-            val c = URL(TILES_URL).openConnection().apply { connectTimeout = 2_000; readTimeout = 2_000 }
-            AppJson.decodeFromString<TileJson>(c.getInputStream().bufferedReader().use { it.readText() }).tiles.first()
+            val c = (URL(TILES_URL).openConnection() as HttpURLConnection).apply { connectTimeout = 2_000; readTimeout = 2_000 }
+            try {
+                AppJson.decodeFromString<TileJson>(c.inputStream.bufferedReader().use { it.readText() }).tiles.first()
+            } finally {
+                c.disconnect()
+            }
         }.getOrNull()
         if (fetched != null) prefs.edit().putString("tiles", fetched).putLong("tiles_at", System.currentTimeMillis()).apply()
         fetched
     }
 
-    fun download(city: City) {
+    suspend fun download(city: City) {
         prefs.edit().remove("skip_${city.id}").apply()
-        startDownload(city, prefs.getString("tiles", null))
+        val latestUrl = prefs.getString("tiles", null) ?: fetchTilesUrl()
+        withContext(Dispatchers.Main.immediate) {
+            startDownload(city, latestUrl)
+        }
     }
 
     private fun startDownload(city: City, tilesUrl: String?) {
@@ -212,8 +228,9 @@ class OfflineMaps(private val context: Context) {
      * Uygulamadaki stil. Karo adresi haftalık değişiyor; internet yokken indirilen
      * karoların bulunabilmesi için son bilinen adres stile sabitlenir.
      */
-    suspend fun style(dark: Boolean, city: String?): String = withContext(Dispatchers.IO) {
-        val raw = context.assets.open(if (dark) "harita-koyu.json" else "harita-acik.json").bufferedReader().use { it.readText() }
+    suspend fun style(dark: Boolean, city: String?, look: String = "auto"): String = withContext(Dispatchers.IO) {
+        val useDark = when (look) { "light" -> false; "dark", "satellite" -> true; else -> dark }
+        val raw = context.assets.open(if (useDark) "harita-koyu.json" else "harita-acik.json").bufferedReader().use { it.readText() }
         // Çevrimdışı indirilen şehrin kayıtlı karo adresi varsa ağa çıkmadan doğrudan diskteki karolar kullanılır.
         val cityTiles = city?.let { prefs.getString("tiles_$it", null) }
         val known = cityTiles ?: prefs.getString("tiles", null)
@@ -222,11 +239,55 @@ class OfflineMaps(private val context: Context) {
             known
         } else {
             fetchTilesUrl() ?: known
-        } ?: return@withContext raw
-        raw.replace("\"url\":\"$TILES_URL\"", "\"maxzoom\":14,\"attribution\":\"OpenFreeMap © OpenMapTiles © OpenStreetMap\",\"tiles\":[\"$tiles\"]")
+        }
+        val base = if (tiles != null) {
+            raw.replace("\"url\":\"$TILES_URL\"", "\"maxzoom\":14,\"attribution\":\"OpenFreeMap © OpenMapTiles © OpenStreetMap\",\"tiles\":[\"$tiles\"]")
+        } else raw
+        if (look != "satellite") return@withContext base
+        satelliteStyle(base)
+    }
+
+    private fun satelliteStyle(baseJson: String): String {
+        val root = AppJson.parseToJsonElement(baseJson).jsonObject
+        val oldSources = root["sources"]?.jsonObject ?: return baseJson
+        val oldLayers = root["layers"]?.jsonArray ?: return baseJson
+        val sources = buildJsonObject {
+            for ((k, v) in oldSources) put(k, v)
+            put("satellite", buildJsonObject {
+                put("type", JsonPrimitive("raster"))
+                put("tiles", buildJsonArray { add(JsonPrimitive(SATELLITE_URL)) })
+                put("tileSize", JsonPrimitive(256))
+                put("maxzoom", JsonPrimitive(14))
+                put("attribution", JsonPrimitive("Sentinel-2 cloudless by EOX IT Services GmbH (CC-BY 4.0)"))
+            })
+        }
+        val layers = buildJsonArray {
+            val bg = oldLayers.firstOrNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.content == "background" }
+            if (bg != null) add(bg)
+            add(buildJsonObject {
+                put("id", JsonPrimitive("satellite-imagery"))
+                put("type", JsonPrimitive("raster"))
+                put("source", JsonPrimitive("satellite"))
+            })
+            for (el in oldLayers) {
+                val obj = el as? JsonObject ?: continue
+                val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                val type = obj["type"]?.jsonPrimitive?.content.orEmpty()
+                if (type == "symbol" || id.startsWith("boundary")) add(obj)
+            }
+        }
+        val updated = buildJsonObject {
+            for ((k, v) in root) when (k) {
+                "sources" -> put(k, sources)
+                "layers" -> put(k, layers)
+                else -> put(k, v)
+            }
+        }
+        return updated.toString()
     }
 
     private companion object {
+        const val SATELLITE_URL = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg"
         const val TILE_LIMIT = 2500L // 3.000 karo 58 MB tuttu; sınır 50 MB
         const val TILES_CACHE_MS = 6 * 3_600_000L
         const val CHECK_INTERVAL_MS = 24 * 3_600_000L

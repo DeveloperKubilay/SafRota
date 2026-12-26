@@ -220,6 +220,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("SafRota ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
                     Text("Harita: © OpenStreetMap katkıcıları, © OpenMapTiles, OpenFreeMap", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Uydu: Sentinel-2 cloudless © EOX IT Services GmbH (CC-BY 4.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Dükkân ve kurumlar: Overture Maps Foundation. Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     s.made?.let { Text("Sefer saatleri ${day(it.toString())} ${it.year} günü hazırlandı. Yeni saat ve yer verileri otomatik güncellenir.", color = sr.muted, style = MaterialTheme.typography.bodySmall) }
                     s.city?.source?.takeIf { it.isNotBlank() }?.let { Text("${s.city.name} ulaşım verisi: $it", color = sr.muted, style = MaterialTheme.typography.bodySmall) }

@@ -72,4 +72,10 @@ class DataUpdaterTest {
             assertTrue(sha256Hex("abc".toByteArray()).startsWith("ba7816bf"))
         }
     }
+
+    @Test fun `saved mapLook varsayilani auto ve serilestirilebilir`() {
+        assertEquals("auto", Saved().mapLook)
+        val encoded = AppJson.encodeToString(Saved.serializer(), Saved(mapLook = "satellite"))
+        assertEquals("satellite", AppJson.decodeFromString<Saved>(encoded).mapLook)
+    }
 }

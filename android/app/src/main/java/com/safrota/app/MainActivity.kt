@@ -162,11 +162,15 @@ private fun App(vm: AppViewModel = viewModel()) {
 
     val scope = rememberCoroutineScope()
     var rawHeightPx by remember { mutableFloatStateOf(halfPx) }
+    var settledBottomDp by remember { mutableStateOf(halfDp) }
+    var pickingLook by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     fun animateTo(target: Float) {
+        val clamped = target.coerceIn(collapsedPx, expandedPx)
+        settledBottomDp = minOf(with(density) { clamped.toDp() }, halfDp)
         settleJob?.cancel()
         settleJob = scope.launch {
-            animate(rawHeightPx, target.coerceIn(collapsedPx, expandedPx), animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ ->
+            animate(rawHeightPx, clamped, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ ->
                 rawHeightPx = v
             }
         }
@@ -183,6 +187,7 @@ private fun App(vm: AppViewModel = viewModel()) {
     }
     LaunchedEffect(s.screen, halfPx) {
         rawHeightPx = rawHeightPx.coerceIn(collapsedPx, expandedPx)
+        settledBottomDp = halfDp
         animateTo(halfPx)
     }
     val sheetHeightDp = with(density) { rawHeightPx.coerceIn(collapsedPx, expandedPx).toDp() }
@@ -214,8 +219,17 @@ private fun App(vm: AppViewModel = viewModel()) {
                 }
                 return Offset.Zero
             }
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) {
+                    settle(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                settle(available.y)
+                if ((rawHeightPx > collapsedPx + 1f && rawHeightPx < expandedPx - 1f) || (available.y > 600f && rawHeightPx > collapsedPx + 1f)) {
+                    settle(available.y)
+                }
                 return Velocity.Zero
             }
         }
@@ -236,7 +250,7 @@ private fun App(vm: AppViewModel = viewModel()) {
     Box(Modifier.fillMaxSize()) {
         // Tam sayfa açıkken ekran okuyucu alttaki haritayı ve ana ekranı okumasın.
         Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
-            TransitMap(s, locate, mapBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops) { vm.push(Screen.PlaceView(it)) }
+            TransitMap(s, locate, settledBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops) { vm.push(Screen.PlaceView(it)) }
             Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (s.screen != Screen.Home) RoundButton(R.drawable.ic_arrow_back, "Geri") { vm.back() }
                 else Surface({ vm.push(Screen.Cities) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
@@ -268,17 +282,28 @@ private fun App(vm: AppViewModel = viewModel()) {
                 }
                 if (s.screen == Screen.Home) RoundButton(R.drawable.ic_settings, "Ayarlar") { vm.push(Screen.Settings) }
             }
-            if (s.me != null) {
-                Surface(
-                    Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = mapBottomDp + 12.dp).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = sr.surface,
-                    shadowElevation = 3.dp,
-                    border = if (sr.dark) BorderStroke(1.dp, sr.line) else null,
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${s.speedKmh ?: 0}", fontFamily = Narrow, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = sr.ink)
-                        Text(" km/sa", Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = sr.muted)
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = mapBottomDp + 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoundButton(
+                    R.drawable.ic_layers,
+                    "Harita görünümü",
+                    tint = if (s.saved.mapLook != "auto") sr.cobalt else sr.ink,
+                ) { pickingLook = true }
+                if (s.me != null) {
+                    Surface(
+                        Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = sr.surface,
+                        shadowElevation = 3.dp,
+                        border = if (sr.dark) BorderStroke(1.dp, sr.line) else null,
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${s.speedKmh ?: 0}", fontFamily = Narrow, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, color = sr.ink)
+                            Text(" km/sa", Modifier.padding(top = 3.dp), style = MaterialTheme.typography.labelSmall, color = sr.muted)
+                        }
                     }
                 }
             }
@@ -335,6 +360,23 @@ private fun App(vm: AppViewModel = viewModel()) {
             Screen.Settings -> SettingsScreen(s, vm)
             Screen.Notices -> NoticesScreen(s, vm)
             else -> Unit
+        }
+        if (pickingLook) {
+            AlertDialog(
+                onDismissRequest = { pickingLook = false },
+                title = { Text("Harita görünümü", style = MaterialTheme.typography.titleLarge) },
+                confirmButton = { TextButton({ pickingLook = false }) { Text("Kapat") } },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("auto" to "Otomatik", "light" to "Açık", "dark" to "Koyu", "satellite" to "Uydu").forEach { (key, label) ->
+                            Choice(label, s.saved.mapLook == key, Modifier.fillMaxWidth()) {
+                                vm.setMapLook(key)
+                                pickingLook = false
+                            }
+                        }
+                    }
+                },
+            )
         }
         s.message?.takeIf { s.screen != Screen.Cities }?.let { Toast(it, if (s.retry) vm::start else null) { vm.say(null) } }
     }

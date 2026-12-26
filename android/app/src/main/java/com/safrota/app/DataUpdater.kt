@@ -104,7 +104,11 @@ class DataUpdater(private val context: Context) {
     suspend fun sync(cityId: String?, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val now = System.currentTimeMillis()
-            if (!force && now - prefs.getLong("checked_at", 0L) < CHECK_INTERVAL_MS) return@withLock false
+            val wifi = isUnmeteredWifi(context)
+            val cityKey = "checked_at_${cityId ?: "global"}"
+            val cityDue = now - prefs.getLong(cityKey, 0L) >= CHECK_INTERVAL_MS
+            val wifiDue = wifi && now - prefs.getLong("checked_wifi_at", 0L) >= CHECK_INTERVAL_MS
+            if (!force && !cityDue && !wifiDue) return@withLock false
             if (!hasInternet()) {
                 if (force) _state.value = DataUpdateState.Failed("İnternet bağlantısı yok.")
                 return@withLock false
@@ -119,7 +123,7 @@ class DataUpdater(private val context: Context) {
                 try {
                     when (c.responseCode) {
                         404 -> {
-                            prefs.edit().putLong("checked_at", now).apply()
+                            prefs.edit().putLong(cityKey, now).apply { if (wifi) putLong("checked_wifi_at", now) }.apply()
                             _state.value = if (force) DataUpdateState.UpToDate else DataUpdateState.Idle
                             return@withLock false
                         }
@@ -140,12 +144,12 @@ class DataUpdater(private val context: Context) {
                 _state.value = if (force) DataUpdateState.Failed("Güncelleme listesi okunamadı.") else DataUpdateState.Idle
                 return@withLock false
             }
-            prefs.edit().putLong("checked_at", now).apply()
+            prefs.edit().putLong(cityKey, now).apply { if (wifi) putLong("checked_wifi_at", now) }.apply()
 
             val targets = buildList {
                 add("cities")
                 if (!cityId.isNullOrBlank()) add(cityId)
-                if (isUnmeteredWifi(context)) {
+                if (wifi) {
                     add("yer")
                     add("yol")
                 }
