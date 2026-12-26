@@ -8,6 +8,7 @@ on:
     branches: [client]
     paths:
       - '.github/workflows/build-maps.yml'
+      - 'android/app/src/main/assets/iller.json'
 
 permissions:
   contents: write
@@ -80,20 +81,19 @@ jobs:
           dist = Path("dist")
           dist.mkdir(parents=True, exist_ok=True)
 
-          with gzip.open("android/app/src/main/assets/cep/cities.z", "rt", encoding="utf-8") as f:
-              cities = json.load(f)["cities"]
+          with open("android/app/src/main/assets/iller.json", "r", encoding="utf-8") as f:
+              provinces = json.load(f)
 
           maps_meta = {}
-          for c in cities:
-              cid = c["id"]
-              bounds = c.get("bounds") or []
-              if cid == "tcdd" or len(bounds) != 4:
+          for p in provinces:
+              pid = p["id"]
+              bounds = p.get("bounds") or []
+              if len(bounds) != 4:
                   continue
               s, w, n, e = bounds
-              pad_lat, pad_lon = (0.10, 0.15) if cid == "istanbul" else (0.08, 0.10)
-              bbox = f"{w - pad_lon:.5f},{s - pad_lat:.5f},{e + pad_lon:.5f},{n + pad_lat:.5f}"
-              out = dist / f"{cid}.pmtiles"
-              print(f"Extracting {cid} bbox={bbox}")
+              bbox = f"{w - 0.02:.5f},{s - 0.02:.5f},{e + 0.02:.5f},{n + 0.02:.5f}"
+              out = dist / f"{pid}.pmtiles"
+              print(f"Extracting {pid} bbox={bbox}")
               subprocess.run(
                   ["./pmtiles", "extract", "turkey.pmtiles", str(out), f"--bbox={bbox}"],
                   check=True,
@@ -101,18 +101,18 @@ jobs:
               data_head = out.read_bytes()[:7]
               size = out.stat().st_size
               if size <= 1024 or data_head != b"PMTiles":
-                  raise RuntimeError(f"Invalid PMTiles output for {cid}: size={size} head={data_head!r}")
+                  raise RuntimeError(f"Invalid PMTiles output for {pid}: size={size} head={data_head!r}")
               h = hashlib.sha256()
               with out.open("rb") as fh:
                   for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                       h.update(chunk)
-              maps_meta[cid] = {
+              maps_meta[pid] = {
                   "v": int(version),
-                  "url": f"https://github.com/{repo}/releases/download/{release_tag}/{cid}.pmtiles",
+                  "url": f"https://github.com/{repo}/releases/download/{release_tag}/{pid}.pmtiles",
                   "bytes": size,
                   "sha256": h.hexdigest(),
               }
-              print(f"  -> {cid}.pmtiles: {size / 1_000_000:.2f} MB")
+              print(f"  -> {pid}.pmtiles: {size / 1_000_000:.2f} MB")
 
           Path("maps_meta.json").write_text(json.dumps(maps_meta, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
