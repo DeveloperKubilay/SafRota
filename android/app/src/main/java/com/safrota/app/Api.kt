@@ -1,12 +1,17 @@
 package com.safrota.app
 
 import android.content.Context
+import android.location.Address
+import android.location.Geocoder
+import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +29,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.zip.GZIPInputStream
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 @Serializable private data class StopGeometry(val coordinates: List<Double>)
@@ -40,11 +46,14 @@ fun reason(e: Throwable): String = when (e) {
 
 fun api(context: Context): Api = Api.shared ?: synchronized(Api) {
     val app = context.applicationContext
-    Api.shared ?: Api({ name ->
-        val local = File(app.filesDir, "cep/$name")
-        if (local.isFile) runCatching { local.inputStream() }.getOrNull()
-        else runCatching { app.assets.open("cep/$name") }.getOrNull()
-    }).also { Api.shared = it }
+    Api.shared ?: Api(
+        open = { name ->
+            val local = File(app.filesDir, "cep/$name")
+            if (local.isFile) runCatching { local.inputStream() }.getOrNull()
+            else runCatching { app.assets.open("cep/$name") }.getOrNull()
+        },
+        geocode = { q, near, bounds, cityName -> geocodeAddress(app, q, near, bounds, cityName) },
+    ).also { Api.shared = it }
 }
 
 /**
@@ -55,7 +64,7 @@ class Api(
     private val open: (String) -> InputStream?,
     private val iett: Iett = Iett.shared,
     private val izmir: Izmir = Izmir.shared,
-    private val geocode: suspend (String, LatLon, List<Double>?) -> List<Place> = ::photonSearch,
+    private val geocode: suspend (String, LatLon, List<Double>?, String?) -> List<Place> = { q, near, bounds, _ -> photonSearch(q, near, bounds) },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val streets = Streets(open)
@@ -165,12 +174,12 @@ class Api(
         })
     }
 
-    suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.Default) {
+    suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null): List<Place> = withContext(Dispatchers.Default) {
         val local = places.search(q, near, trips(city).search(q, near))
         val trimmed = q.trim()
-        val looksLikeAddress = trimmed.length >= 5 && trimmed.contains(' ') && trimmed.any { it.isDigit() } && trimmed.any { it.isLetter() }
+        val looksLikeAddress = trimmed.length >= 4 && trimmed.any { it.isDigit() } && trimmed.any { it.isLetter() }
         if (local.isNotEmpty() && !looksLikeAddress) return@withContext local
-        val remote = try { geocode(trimmed, near, bounds) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val remote = try { geocode(trimmed, near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
         if (local.isEmpty()) return@withContext remote
         if (remote.isEmpty()) return@withContext local
         val merged = ArrayList<Place>(15)
@@ -231,6 +240,103 @@ internal fun parsePhoton(json: String, near: LatLon): List<Place> {
         val candidate = Place(title, lat, lon, kind = "place", area = area)
         if (out.none { fold(it.name) == fold(candidate.name) && meters(it.lat, it.lon, candidate.lat, candidate.lon) < 60.0 }) {
             out.add(candidate)
+            if (out.size == 6) break
+        }
+    }
+    return out
+}
+
+private suspend fun geocodeAddress(context: Context, q: String, near: LatLon, bounds: List<Double>?, cityName: String?): List<Place> {
+    val system = systemGeocode(context, q, near, bounds, cityName)
+    if (system.isNotEmpty()) return system
+    return photonSearch(q, near, bounds)
+}
+
+internal fun formatGeocodedAddress(
+    thoroughfare: String?,
+    subThoroughfare: String?,
+    featureName: String?,
+    subLocality: String?,
+    subAdminArea: String?,
+    adminArea: String?,
+    addressLine: String?,
+    lat: Double,
+    lon: Double,
+): Place? {
+    val street = thoroughfare?.trim()?.takeIf { it.isNotEmpty() }
+    val num = subThoroughfare?.trim()?.takeIf { it.isNotEmpty() }
+    val feature = featureName?.trim()?.takeIf { it.isNotEmpty() }
+    val streetLine = listOfNotNull(street, num?.let { "No:$it" }).joinToString(" ")
+    val title = when {
+        streetLine.isNotBlank() -> {
+            if (feature != null && !feature.equals(num, true) && !feature.equals(street, true) && !feature.equals(adminArea, true) && !feature.all { it.isDigit() }) {
+                "$feature ($streetLine)"
+            } else streetLine
+        }
+        feature != null && !feature.equals(adminArea, true) -> feature
+        else -> addressLine?.substringBefore(",")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    }
+    val area = listOfNotNull(
+        subLocality?.trim()?.takeIf { it.isNotEmpty() },
+        subAdminArea?.trim()?.takeIf { it.isNotEmpty() },
+        adminArea?.trim()?.takeIf { it.isNotEmpty() },
+    ).filterNot { it.equals(title, ignoreCase = true) }.distinct().joinToString(", ")
+        .ifBlank { addressLine?.trim().orEmpty() }
+    return Place(title, lat, lon, kind = "place", area = area)
+}
+
+private suspend fun systemGeocode(context: Context, q: String, near: LatLon, bounds: List<Double>?, cityName: String?): List<Place> {
+    if (!runCatching { Geocoder.isPresent() }.getOrDefault(false)) return emptyList()
+    val cleaned = ADDR_MAH_PREFIX.replace(q.trim(), "Mahallesi")
+    val fullQuery = if (!cityName.isNullOrBlank() && fold(cityName) !in fold(cleaned)) "$cleaned, $cityName" else cleaned
+    val s = bounds?.takeIf { it.size == 4 }?.let { it[0] - 0.05 } ?: (near.lat - 0.5)
+    val w = bounds?.takeIf { it.size == 4 }?.let { it[1] - 0.05 } ?: (near.lon - 0.5)
+    val n = bounds?.takeIf { it.size == 4 }?.let { it[2] + 0.05 } ?: (near.lat + 0.5)
+    val e = bounds?.takeIf { it.size == 4 }?.let { it[3] + 0.05 } ?: (near.lon + 0.5)
+    val geocoder = Geocoder(context, TR)
+    val addresses: List<Address> = try {
+        withTimeoutOrNull(3_500L) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                suspendCancellableCoroutine { cont ->
+                    geocoder.getFromLocationName(fullQuery, 6, s, w, n, e, object : Geocoder.GeocodeListener {
+                        override fun onGeocode(result: MutableList<Address>) {
+                            if (cont.isActive) cont.resume(result)
+                        }
+                        override fun onError(errorMessage: String?) {
+                            if (cont.isActive) cont.resume(emptyList())
+                        }
+                    })
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    @Suppress("DEPRECATION")
+                    geocoder.getFromLocationName(fullQuery, 6, s, w, n, e).orEmpty()
+                }
+            }
+        }.orEmpty()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+    val out = ArrayList<Place>(6)
+    for (a in addresses) {
+        if (!a.hasLatitude() || !a.hasLongitude()) continue
+        if (a.countryCode != null && !a.countryCode.equals("TR", ignoreCase = true)) continue
+        if (meters(near.lat, near.lon, a.latitude, a.longitude) > 80_000.0) continue
+        val p = formatGeocodedAddress(
+            a.thoroughfare,
+            a.subThoroughfare,
+            a.featureName,
+            a.subLocality,
+            a.subAdminArea,
+            a.adminArea,
+            if (a.maxAddressLineIndex >= 0) a.getAddressLine(0) else null,
+            a.latitude,
+            a.longitude,
+        ) ?: continue
+        if (out.none { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 60.0 }) {
+            out.add(p)
             if (out.size == 6) break
         }
     }

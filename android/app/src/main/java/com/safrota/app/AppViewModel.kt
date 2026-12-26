@@ -429,8 +429,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!immediate) delay(250)
             val near = _state.value.me?.takeIf { inCity(it) } ?: _state.value.city?.center?.let { LatLon(it[0], it[1]) } ?: LatLon(39.0, 35.0)
             val bounds = _state.value.city?.bounds?.takeIf { it.size == 4 } ?: offline.provinceAt(near)?.bounds?.takeIf { it.size == 4 }
+            val cityName = _state.value.city?.takeIf { it.id != "tcdd" }?.name ?: offline.provinceAt(near)?.name
             val r = try {
-                api.search(_state.value.city?.id.orEmpty(), query.trim(), LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0), bounds)
+                api.search(_state.value.city?.id.orEmpty(), query.trim(), LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0), bounds, cityName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
