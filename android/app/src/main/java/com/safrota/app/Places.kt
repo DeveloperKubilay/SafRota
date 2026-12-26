@@ -18,8 +18,13 @@ private val STEM = Regex("^(universite|kampus|yerleske|hastane|magaza|sube|eczan
 private val KINDS = setOf("eczane", "market", "supermarket", "bakkal", "atm", "bankamatik", "banka", "pastane", "firin", "kafe", "lokanta", "restoran", "yemek", "hastane", "klinik", "poliklinik", "tuvalet", "wc", "benzinlik", "kuafor", "berber", "otopark", "kirtasiye", "nalbur", "cami", "kargo", "veteriner", "kutuphane")
 private val SAME = mapOf("cafe" to "kafe", "kahve" to "kafe", "ekmek" to "firin", "tatlici" to "pastane", "restaurant" to "restoran", "yerleske" to "kampus")
 private val ALIAS = listOf(Regex("^(buyuk istanbul|istanbul|esenler|bayrampasa) otogari?$") to "15 temmuz demokrasi otogari", Regex("^(istanbul |sisli )?cevahir( avm)?$") to "cevahir", Regex("^harem otogari?$") to "harem")
-private val ADDRESS_NOISE = setOf("no", "numara", "kat", "daire", "apt", "apartmani", "blok")
+private val ADDRESS_NOISE = setOf(
+    "no", "numara", "kat", "daire", "apt", "apartmani", "blok",
+    "mah", "mh", "mahalle", "mahallesi", "sok", "sk", "sokak", "sokagi",
+    "cad", "cd", "cadde", "caddesi", "bulvar", "blv", "bulvari",
+)
 private val HOUSE_NUM = Regex("^\\d+[a-z]?$")
+private fun isAddressNoise(w: String) = w in ADDRESS_NOISE || HOUSE_NUM.matches(w) || (w.startsWith("mah") && w.length in 3..5)
 /** Haritada gösterilmeyen türler. */
 private val HIDDEN = setOf("street", "neighbourhood", "building", "residential", "suburb", "quarter", "village", "town", "city", "hamlet", "locality", "islet", "island", "square", "water", "wood", "bay", "beach", "forest", "industrial", "commercial", "retail", "construction", "apartments", "house", "")
 
@@ -61,9 +66,20 @@ class Places(private val open: (String) -> InputStream?) {
         if (words.isEmpty() || words[0].length < 2) return emptyList()
         val first = searchWords(words, here, stops)
         if (first.isNotEmpty()) return first
-        val cleaned = words.filterNot { it in ADDRESS_NOISE || HOUSE_NUM.matches(it) }
+        val cleaned = words.filterNot(::isAddressNoise)
         if (cleaned.size < words.size && cleaned.isNotEmpty() && cleaned.any { it.length >= 2 }) {
-            return searchWords(cleaned, here, stops)
+            val second = searchWords(cleaned, here, stops)
+            if (second.isNotEmpty()) return second
+        }
+        val pool = if (cleaned.isNotEmpty()) cleaned else words
+        if (pool.size >= 2) {
+            for (drop in pool.indices.sortedBy { pool[it].length }) {
+                val subset = pool.filterIndexed { i, _ -> i != drop }
+                if (subset.any { it.length >= 2 }) {
+                    val found = searchWords(subset, here, stops)
+                    if (found.isNotEmpty()) return found
+                }
+            }
         }
         return emptyList()
     }
@@ -117,12 +133,21 @@ class Places(private val open: (String) -> InputStream?) {
     /** Haritaya yaklaşınca görünen yerler; [y] ve [x] derecenin yüzde biri. */
     fun square(y: Int, x: Int): List<Place> {
         val t = tile(floor(y / 20.0).toInt(), floor(x / 25.0).toInt()) ?: return emptyList()
-        return (0 until t.size).filter { t.lat[it] / 1000 == y && t.lon[it] / 1000 == x && (t.sure[it] == 0.toByte() || t.sure[it] >= 60) && t.types[t.type[it]].first !in HIDDEN }
+        val sorted = (0 until t.size).filter { t.lat[it] / 1000 == y && t.lon[it] / 1000 == x && (t.sure[it] == 0.toByte() || t.sure[it] >= 92) && t.types[t.type[it]].first !in HIDDEN }
             .sortedByDescending {
                 val type = t.types[t.type[it]].first
                 val boost = if (type == "university" || MAJOR.containsMatchIn(type)) 1000 else 0
                 boost + (if (t.sure[it] == 0.toByte()) 100 else t.sure[it].toInt())
-            }.take(250).map { t.place(it) }
+            }.map { t.place(it) }
+        val kept = ArrayList<Place>(200)
+        for (p in sorted) {
+            val k = fold(p.name)
+            if (kept.none { fold(it.name) == k && meters(it.lat, it.lon, p.lat, p.lon) < 150.0 }) {
+                kept.add(p)
+                if (kept.size == 200) break
+            }
+        }
+        return kept
     }
 
     /** Basılan noktanın adı: dibindeki yer, yoksa yakındaki sokak. */

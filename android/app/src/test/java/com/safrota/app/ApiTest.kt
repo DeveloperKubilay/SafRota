@@ -11,7 +11,7 @@ class ApiTest {
     private val open = { n: String -> File("src/main/assets/cep/$n").takeIf { it.exists() }?.inputStream() }
     private val none = Iett(post = { throw java.io.IOException("ağ yok") })
     private var clock = Cep(open("istanbul.cep")!!).let { (it.firstDay + 5) * 86_400_000L + 6 * 3_600_000L } // 09:00
-    private fun api(izmir: Izmir = Izmir(get = { throw java.io.IOException("ağ yok") })) = Api(open, none, izmir, geocode = { _, _ -> emptyList() }) { clock }
+    private fun api(izmir: Izmir = Izmir(get = { throw java.io.IOException("ağ yok") })) = Api(open, none, izmir, geocode = { _, _, _ -> emptyList() }) { clock }
     private val kuyubasi = LatLon(40.9861, 29.0480)
 
     @Test fun `her sehir acilir, hatlari ve panolari calisir`() = runBlocking {
@@ -46,6 +46,7 @@ class ApiTest {
         assertTrue(first("eczane").let { l -> l.size == 15 && meters(kuyubasi.lat, kuyubasi.lon, l[0].lat, l[0].lon) < 500 })
         assertTrue(first("qwxzqwxz").isEmpty())
         assertTrue(first("bagdat caddesi no 90").any { "bagdat" in fold(it.name) })
+        assertTrue(first("kadikoy mahj no 12").any { "kadikoy" in fold(it.name) })
         assertTrue(api.shops(4098, 2904).size > 20); assertTrue(api.name("istanbul", 40.9861, 29.0480)!!.isNotEmpty())
     }
 

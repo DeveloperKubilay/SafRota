@@ -41,25 +41,50 @@ fun trimEnds(r: Route, from: LatLon, to: LatLon): Route {
     return if (legs === r.legs) r else routeOf(legs)
 }
 
-fun curate(routes: List<Route>, arriveBy: Boolean = false, limit: Int = 5): List<Route> {
-    // Aynı hatlarla farklı saatler tek seçenektir; diğer saatler "sonraki" olarak eklenir.
-    var list = routes.groupBy { r -> r.rides.joinToString("|") { "${it.lineId}@${it.from.name}>${it.to.name}" } }.values.map { g ->
-        val s = if (arriveBy) g.sortedByDescending { t(it.start) } else g.sortedBy { t(it.end) }
+fun curate(routes: List<Route>, arriveBy: Boolean = false, limit: Int = 6): List<Route> {
+    // Aynı hat sırasıyla farklı saatler tek seçenektir; diğer saatler "sonraki" olarak eklenir.
+    var list = routes.groupBy { r -> r.rides.joinToString("|") { it.lineId ?: it.line } }.values.map { g ->
+        val s = if (arriveBy) g.sortedWith(compareByDescending<Route> { t(it.start) }.thenBy { it.walkMeters })
+            else g.sortedWith(compareBy<Route> { t(it.end) }.thenBy { it.walkMeters })
         s[0].copy(next = if (arriveBy) emptyList() else s.drop(1).map { it.start }.filter { t(it) > t(s[0].start) && t(it) - t(s[0].start) < 3 * 3600 }.distinct().sorted().take(4))
     }
     if (list.isEmpty()) return list
     fun cost(r: Route) = if (arriveBy) -t(r.start) else t(r.end)
     val best = list.minOf { cost(it) }; val shortest = list.minOf { it.seconds }
     fun bus(r: Route) = r.legs.any { it.mode == "bus" }
-    // Doğrudan metro/tramvay/vapur, birkaç dakika daha hızlı bir otobüs yüzünden gizlenmez.
-    fun spared(a: Route, b: Route) = b.transfers == 0 && !bus(b) && bus(a) && cost(b) - cost(a) < 600
+    fun hasRail(r: Route) = r.rides.any { it.mode in setOf("metro", "tram", "train", "ferry") }
+    fun hasTrunk(r: Route) = r.rides.any { it.mode != "bus" || metrobus(it.lineId) }
+    fun firstLine(r: Route) = r.rides.firstOrNull()?.let { it.lineId ?: it.line }.orEmpty()
+    fun discomfort(r: Route) = cost(r) + r.seconds * 0.25 + r.transfers * (if (hasTrunk(r)) 240 else 360) + maxOf(0, r.transfers - 2) * 900 + r.walkSeconds * 0.5 + r.legs.count { it.mode == "bus" && it.seconds <= 180 } * 240
+    val reasonable = list.filter { cost(it) - best < maxOf(1800, shortest) && it.seconds < shortest * 2 + 900 }.ifEmpty { list }
+    // Raylı sistem / Metrobüs seçenekleri, otobüs biraz daha hızlı olsa da gizlenmez.
+    fun spared(a: Route, b: Route) =
+        (hasTrunk(b) && !hasTrunk(a) && cost(b) - cost(a) < 1500) ||
+            (b.transfers == 0 && !bus(b) && bus(a) && cost(b) - cost(a) < 1500)
     fun beats(a: Route, b: Route) = !spared(a, b) && cost(a) <= cost(b) && a.seconds <= b.seconds + 900 && a.transfers <= b.transfers && a.walkMeters <= b.walkMeters + 50 && (cost(a) < cost(b) || a.transfers < b.transfers || a.walkMeters < b.walkMeters - 50)
-    list = list.let { l -> l.filter { r -> l.none { it !== r && beats(it, r) } } }
-    // İki aktarma fazlasına karşılık birkaç dakika kazandıran seçenek listeyi kalabalıklaştırır.
-    list = list.let { l -> l.filter { r -> l.none { it.transfers <= r.transfers - 2 && cost(it) <= cost(r) + 180 && it.walkMeters <= r.walkMeters + 500 } } }
-    list = list.filter { cost(it) - best < maxOf(1800, shortest) && it.seconds < shortest * 2 + 900 }.ifEmpty { list }
-    fun discomfort(r: Route) = cost(r) + r.seconds * 0.25 + r.transfers * 360 + maxOf(0, r.transfers - 2) * 900 + r.walkSeconds * 0.5 + r.legs.count { it.mode == "bus" && it.seconds <= 180 } * 240
-    list = list.sortedBy { discomfort(it) }.take(limit)
+    val core = reasonable
+        .filter { r -> reasonable.none { it !== r && beats(it, r) } }
+        .let { l -> l.filter { r -> l.none { !hasTrunk(r) && it.transfers <= r.transfers - 2 && cost(it) <= cost(r) + 180 && it.walkMeters <= r.walkMeters + 500 } } }
+    val diverse = core.toMutableList()
+    val sortedAll = reasonable.sortedBy(::discomfort)
+    if (diverse.none(::hasRail)) {
+        sortedAll.firstOrNull { hasRail(it) && cost(it) - best <= 1500 }?.let { diverse.add(it) }
+    }
+    if (diverse.size < limit) {
+        val seenFirst = diverse.mapTo(HashSet(), ::firstLine)
+        for (r in sortedAll) {
+            if (diverse.size >= limit) break
+            if (cost(r) - best <= 1200 && seenFirst.add(firstLine(r))) diverse.add(r)
+        }
+    }
+    if (diverse.size < limit) {
+        val seenCombo = diverse.mapTo(HashSet()) { firstLine(it) to hasRail(it) }
+        for (r in sortedAll) {
+            if (diverse.size >= limit) break
+            if (cost(r) - best <= 1500 && seenCombo.add(firstLine(r) to hasRail(r))) diverse.add(r)
+        }
+    }
+    list = diverse.distinct().sortedBy(::discomfort).take(limit)
     val why = List(list.size) { ArrayList<String>() }
     fun mark(label: String, value: (Route) -> Long) {
         val min = list.minOf(value); val won = list.indices.filter { value(list[it]) == min }

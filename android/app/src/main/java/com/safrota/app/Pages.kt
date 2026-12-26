@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +54,7 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(s.query, TextRange(s.query.length))) }
     val q = field.text
     val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val local by produceState(SearchResult(), q, s.stops, s.lines) { value = vm.search(q) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(q) { vm.find(q) }
@@ -67,7 +70,19 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
                         when (target) { Target.FROM -> "Nereden?"; Target.TO -> "Nereye?"; Target.HOME -> "Evinin adresi"; Target.WORK -> "İşinin adresi"; Target.ANY -> "Hat, durak veya yer" },
                         color = sr.muted, style = MaterialTheme.typography.bodyLarge,
                     )
-                    BasicTextField(field, { field = it }, Modifier.fillMaxWidth().focusRequester(focus), textStyle = MaterialTheme.typography.bodyLarge.copy(color = sr.ink), singleLine = true, cursorBrush = SolidColor(sr.cobalt), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search))
+                    BasicTextField(
+                        field,
+                        { field = it },
+                        Modifier.fillMaxWidth().focusRequester(focus),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = sr.ink),
+                        singleLine = true,
+                        cursorBrush = SolidColor(sr.cobalt),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            focusManager.clearFocus()
+                            vm.find(q, immediate = true)
+                        }),
+                    )
                 }
                 if (q.isNotEmpty()) IconButton({ field = TextFieldValue() }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
             }
@@ -90,7 +105,7 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
                 // Başka şehirdeki eski aramalar burada işe yaramaz.
                 val center = s.city?.center
                 items(s.saved.recents.filter { center == null || meters(it.lat, it.lon, center[0], center[1]) < 120_000 }) { p -> PlaceRow(R.drawable.ic_history, p.name, p.area) { vm.pick(target, p) } }
-                item { Note("İpucu: haritada bir noktaya basılı tutarak da yer seçebilirsin.", Modifier.padding(top = 12.dp)) }
+                item { Note("İpucu: haritada istediğin yere dokunarak da yer seçebilirsin.", Modifier.padding(top = 12.dp)) }
                 return@LazyColumn
             }
             // "Nereye?" kutusuna hat yazan da hattını bulsun.

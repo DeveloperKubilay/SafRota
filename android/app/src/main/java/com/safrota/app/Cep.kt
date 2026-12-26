@@ -163,7 +163,14 @@ class Cep(file: InputStream) {
         var used = 0
         val first = IntArray(patterns.size)
 
-        fun run(from: Reach, to: Reach, time: Int, rounds: Int) {
+        fun run(
+            from: Reach,
+            to: Reach,
+            time: Int,
+            rounds: Int,
+            excludeLines: Set<Int> = emptySet(),
+            railAtSecond: Boolean = false,
+        ) {
             best.fill(NONE); used = 0; goal.fill(NONE); cost[0].fill(NONE)
             var end = NONE
             var marked = IntArray(n); var many = 0
@@ -177,6 +184,9 @@ class Cep(file: InputStream) {
                     val c = calls[marked[m]]
                     for (x in c.indices step 2) {
                         val p = c[x]; val i = c[x + 1]
+                        val lineIdx = patterns[p].line
+                        if (lineIdx in excludeLines) continue
+                        if (railAtSecond && k == 2 && lines[lineIdx].mode == "bus") continue
                         if (first[p] < 0) { queue.add(p); first[p] = i } else if (if (forward) i < first[p] else i > first[p]) first[p] = i
                     }
                 }
@@ -258,23 +268,40 @@ class Cep(file: InputStream) {
         val t0 = second(time); val day = Math.floorDiv(t0, DAY)
         val ahead = Scan(true, day); val back = Scan(false, day)
         val out = LinkedHashMap<List<Int>, Trip>()
-        val asked = HashSet<Pair<Int, Int>>()
-        var t = t0
-        for (turn in 0 until 12) {
-            if (if (arriveBy) t < t0 - 5400 else t > t0 + 5400) break
-            val one = if (arriveBy) back else ahead; val two = if (arriveBy) ahead else back
-            val o = if (arriveBy) z else a; val d = if (arriveBy) a else z
-            one.run(o, d, t, ROUNDS)
-            val goals = (1..ROUNDS).filter { one.goal[it] != NONE }.map { it to if (arriveBy) -one.goal[it] else one.goal[it] }
-            if (goals.isEmpty()) break
-            val fresh = ArrayList<Trip>()
-            for ((k, at) in goals) if (asked.add(k to at)) {
-                two.run(d, o, at, k)
-                // Az aktarmalı olan, istenen saatten önce çıkmayı gerektirebilir; o seçenek değildir.
-                for (r in 1..k) if (two.goal[r] != NONE) two.trip(r, d, o).takeIf { if (arriveBy) it.arrive <= t0 else it.leave >= t0 }?.let { fresh.add(it) }
+        fun isTrunk(lineIdx: Int) = lines[lineIdx].let { it.mode != "bus" || metrobus(it.id) }
+
+        fun collect(excludeLines: Set<Int>, railAtSecond: Boolean, maxTurns: Int) {
+            val asked = HashSet<Pair<Int, Int>>()
+            var t = t0
+            for (turn in 0 until maxTurns) {
+                if (if (arriveBy) t < t0 - 5400 else t > t0 + 5400) break
+                val one = if (arriveBy) back else ahead; val two = if (arriveBy) ahead else back
+                val o = if (arriveBy) z else a; val d = if (arriveBy) a else z
+                one.run(o, d, t, ROUNDS, excludeLines, railAtSecond)
+                val goals = (1..ROUNDS).filter { one.goal[it] != NONE }.map { it to if (arriveBy) -one.goal[it] else one.goal[it] }
+                if (goals.isEmpty()) break
+                val fresh = ArrayList<Trip>()
+                for ((k, at) in goals) if (asked.add(k to at)) {
+                    two.run(d, o, at, k, excludeLines, railAtSecond)
+                    // Az aktarmalı olan, istenen saatten önce çıkmayı gerektirebilir; o seçenek değildir.
+                    for (r in 1..k) if (two.goal[r] != NONE) two.trip(r, d, o).takeIf { if (arriveBy) it.arrive <= t0 else it.leave >= t0 }?.let { fresh.add(it) }
+                }
+                for (x in fresh) out.putIfAbsent(x.rides.flatMap { listOf(it.pattern, it.a, it.b, it.start) }, x)
+                t = if (arriveBy) minOf(t - 60, (fresh.maxOfOrNull { it.arrive } ?: t) - 60) else maxOf(t + 60, (fresh.minOfOrNull { it.leave } ?: t) + 60)
             }
-            for (x in fresh) out.putIfAbsent(x.rides.flatMap { listOf(it.pattern, it.a, it.b, it.start) }, x)
-            t = if (arriveBy) minOf(t - 60, (fresh.maxOfOrNull { it.arrive } ?: t) - 60) else maxOf(t + 60, (fresh.minOfOrNull { it.leave } ?: t) + 60)
+        }
+
+        collect(emptySet(), false, 12)
+        if (out.isNotEmpty()) {
+            val best = if (arriveBy) out.values.maxByOrNull { it.leave } else out.values.minByOrNull { it.arrive }
+            val directBuses = out.values
+                .filter { it.rides.size == 1 && !isTrunk(patterns[it.rides[0].pattern].line) }
+                .map { patterns[it.rides[0].pattern].line }
+                .toSet()
+            val firstBus = best?.rides?.firstOrNull()?.let { patterns[it.pattern].line }?.takeIf { !isTrunk(it) }
+            if (firstBus != null) collect(directBuses + firstBus, false, 3)
+            collect(directBuses, true, 2)
+            if (firstBus != null) collect(directBuses + firstBus, true, 2)
         }
         return out.values.toList()
     }

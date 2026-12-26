@@ -420,16 +420,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Arama ----
 
-    fun find(query: String) {
+    fun find(query: String, immediate: Boolean = false) {
         _state.update { it.copy(query = query) }
         finder?.cancel()
         if (query.trim().length < 2) { _state.update { it.copy(found = emptyList(), finding = false, findFailed = false) }; return }
         finder = viewModelScope.launch {
             _state.update { it.copy(finding = true, findFailed = false) }
-            delay(250)
+            if (!immediate) delay(250)
             val near = _state.value.me?.takeIf { inCity(it) } ?: _state.value.city?.center?.let { LatLon(it[0], it[1]) } ?: LatLon(39.0, 35.0)
+            val bounds = _state.value.city?.bounds?.takeIf { it.size == 4 } ?: offline.provinceAt(near)?.bounds?.takeIf { it.size == 4 }
             val r = try {
-                api.search(_state.value.city?.id.orEmpty(), query.trim(), LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0))
+                api.search(_state.value.city?.id.orEmpty(), query.trim(), LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0), bounds)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

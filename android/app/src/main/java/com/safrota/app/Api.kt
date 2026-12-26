@@ -55,7 +55,7 @@ class Api(
     private val open: (String) -> InputStream?,
     private val iett: Iett = Iett.shared,
     private val izmir: Izmir = Izmir.shared,
-    private val geocode: suspend (String, LatLon) -> List<Place> = ::photonSearch,
+    private val geocode: suspend (String, LatLon, List<Double>?) -> List<Place> = ::photonSearch,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val streets = Streets(open)
@@ -165,12 +165,12 @@ class Api(
         })
     }
 
-    suspend fun search(city: String, q: String, near: LatLon): List<Place> = withContext(Dispatchers.Default) {
+    suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.Default) {
         val local = places.search(q, near, trips(city).search(q, near))
         val trimmed = q.trim()
         val looksLikeAddress = trimmed.length >= 5 && trimmed.contains(' ') && trimmed.any { it.isDigit() } && trimmed.any { it.isLetter() }
         if (local.isNotEmpty() && !looksLikeAddress) return@withContext local
-        val remote = try { geocode(trimmed, near) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val remote = try { geocode(trimmed, near, bounds) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
         if (local.isEmpty()) return@withContext remote
         if (remote.isEmpty()) return@withContext local
         val merged = ArrayList<Place>(15)
@@ -194,6 +194,7 @@ class Api(
 }
 
 private val ADDR_NO_PREFIX = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(?=\\d)", RegexOption.IGNORE_CASE)
+private val ADDR_MAH_PREFIX = Regex("\\bmah\\w{0,2}\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 
 internal fun parsePhoton(json: String, near: LatLon): List<Place> {
     val root = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return emptyList()
@@ -236,10 +237,11 @@ internal fun parsePhoton(json: String, near: LatLon): List<Place> {
     return out
 }
 
-private suspend fun photonSearch(q: String, near: LatLon): List<Place> = withContext(Dispatchers.IO) {
-    val cleaned = ADDR_NO_PREFIX.replace(q.trim(), "")
+private suspend fun photonSearch(q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.IO) {
+    val cleaned = ADDR_MAH_PREFIX.replace(ADDR_NO_PREFIX.replace(q.trim(), ""), "mahallesi")
     val encoded = URLEncoder.encode(cleaned, "UTF-8")
-    val url = "https://photon.komoot.io/api?q=$encoded&lat=${near.lat}&lon=${near.lon}&limit=8"
+    val bboxParam = bounds?.takeIf { it.size == 4 }?.let { "&bbox=${it[1] - 0.05},${it[0] - 0.05},${it[3] + 0.05},${it[2] + 0.05}" }.orEmpty()
+    val url = "https://photon.komoot.io/api?q=$encoded&lat=${near.lat}&lon=${near.lon}&limit=8$bboxParam"
     try {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 3_000

@@ -71,6 +71,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     val hold by rememberUpdatedState(onHold)
     val follow by rememberUpdatedState(onVehicle)
     val open by rememberUpdatedState(onShop)
+    val currentScreen by rememberUpdatedState(s.screen)
     val pad by rememberUpdatedState(with(density) { bottom.roundToPx() })
     val dark = sr.dark
     val look = s.saved.mapLook
@@ -214,9 +215,23 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
                     .minByOrNull { f -> (f.geometry() as Point).let { LatLng(it.latitude(), it.longitude()).distanceTo(at) } }
                 hit?.getStringProperty("id")?.let { pick(it); return@addOnMapClickListener true }
                 val shop = m.queryRenderedFeatures(RectF(p.x - reach, p.y - reach, p.x + reach, p.y + reach), SHOPS)
-                    .minByOrNull { f -> (f.geometry() as Point).let { LatLng(it.latitude(), it.longitude()).distanceTo(at) } } ?: return@addOnMapClickListener false
-                (shop.geometry() as Point).let { open(Place(shop.getStringProperty("name"), it.latitude(), it.longitude(), area = shop.getStringProperty("area"))) }
-                true
+                    .minByOrNull { f -> (f.geometry() as Point).let { LatLng(it.latitude(), it.longitude()).distanceTo(at) } }
+                if (shop != null) {
+                    (shop.geometry() as Point).let { open(Place(shop.getStringProperty("name"), it.latitude(), it.longitude(), area = shop.getStringProperty("area"))) }
+                    return@addOnMapClickListener true
+                }
+                val poi = m.queryRenderedFeatures(RectF(p.x - reach, p.y - reach, p.x + reach, p.y + reach), "poi_r1", "poi_r7", "poi_r20", "airport", "water_name_point_label")
+                    .firstOrNull { f -> f.geometry() is Point && (f.getStringProperty("name:tr")?.isNotBlank() == true || f.getStringProperty("name")?.isNotBlank() == true) }
+                if (poi != null) {
+                    val name = poi.getStringProperty("name:tr")?.takeIf { it.isNotBlank() } ?: poi.getStringProperty("name")
+                    (poi.geometry() as Point).let { open(Place(name, it.latitude(), it.longitude())) }
+                    return@addOnMapClickListener true
+                }
+                if (currentScreen is Screen.Home || currentScreen is Screen.PlaceView) {
+                    hold(at.latitude, at.longitude)
+                    return@addOnMapClickListener true
+                }
+                false
             }
             m.addOnMapLongClickListener { at -> hold(at.latitude, at.longitude); true }
             // Kullanıcı haritayı kendisi kaydırınca izleme bırakılır.

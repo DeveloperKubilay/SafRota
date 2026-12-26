@@ -61,4 +61,14 @@ class CepTest {
     @Test fun `bos arama cokmeden bos liste doner`() {
         assertTrue(Local(cep) { at(9) }.search("   ", kuyubasi).isEmpty())
     }
+
+    @Test fun `birden fazla koridor ve rayli secenek sunar`() {
+        val plan = Local(cep) { at(9) }.plan(kuyubasi, taksim, at(9), false, null)
+        assertTrue("Expected >= 3 routes, got ${plan.routes.size}", plan.routes.size >= 3)
+        val seqs = plan.routes.map { r -> r.legs.filter { it.isRide }.joinToString("|") { it.lineId ?: it.line } }
+        assertEquals(seqs.size, seqs.toSet().size)
+        val firstLine = plan.routes.first().legs.first { it.isRide }.line
+        assertTrue(plan.routes.any { it.legs.first { l -> l.isRide }.line != firstLine })
+        assertTrue(plan.routes.any { r -> r.legs.any { it.isRide && it.mode in setOf("metro", "train", "tram", "ferry") } })
+    }
 }
