@@ -158,11 +158,16 @@ fun RouteStrip(route: Route, modifier: Modifier = Modifier) {
 
 /** Binilecek hat ve yerine binilebilecekler: 19F / 16 +2. */
 @Composable
-fun RidePlates(l: Leg, modifier: Modifier = Modifier) {
+fun RidePlates(l: Leg, modifier: Modifier = Modifier, tintHex: String? = null) {
+    val tintBus = tintHex != null && !metrobus(l.lineId) && l.mode == "bus"
+    val plateColor = if (tintBus) tintHex!! else l.color
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        LinePlate(if (metrobus(l.lineId)) "Metrobüs" else l.line, l.mode, l.color, lineId = l.lineId)
+        LinePlate(if (metrobus(l.lineId)) "Metrobüs" else l.line, l.mode, plateColor, lineId = l.lineId)
         if (metrobus(l.lineId)) return@Row
-        l.alts.take(2).forEach { LinePlate(it.short, it.mode, it.color, lineId = it.id) }
+        l.alts.take(2).forEach {
+            val altColor = if (tintBus && it.mode == "bus" && !metrobus(it.id)) tintHex!! else it.color
+            LinePlate(it.short, it.mode, altColor, lineId = it.id)
+        }
         if (l.alts.size > 2) Text("+${l.alts.size - 2}", Modifier.semantics { contentDescription = "ve ${l.alts.size - 2} hat daha" }, color = sr.muted, fontFamily = Narrow, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     }
 }
@@ -170,10 +175,14 @@ fun RidePlates(l: Leg, modifier: Modifier = Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RouteSteps(route: Route, modifier: Modifier = Modifier) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        route.legs.forEach { l ->
-            if (l.isRide) RidePlates(l)
-            else if (l.seconds >= 90) Row(verticalAlignment = Alignment.CenterVertically) {
+    val steps = route.legs.mapIndexedNotNull { idx, l -> if (l.isRide || l.seconds >= 90) idx to l else null }
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        steps.forEachIndexed { pos, (idx, l) ->
+            if (pos > 0) Box(Modifier.heightIn(min = 24.dp), contentAlignment = Alignment.Center) {
+                Glyph(R.drawable.ic_chevron_right, null, Modifier.size(16.dp), sr.muted)
+            }
+            if (l.isRide) RidePlates(l, tintHex = legHex(route, idx))
+            else Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Glyph(R.drawable.ic_directions_walk, "Yürü", Modifier.size(18.dp), sr.muted)
                 Text("${maxOf(1, l.seconds / 60)} dk", color = sr.muted, fontFamily = Narrow, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             }

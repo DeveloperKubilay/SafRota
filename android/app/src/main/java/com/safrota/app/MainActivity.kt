@@ -148,6 +148,7 @@ private fun App(vm: AppViewModel = viewModel()) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     var headphonesConnected by remember { mutableStateOf(isHeadphonesConnected(audio)) }
+    val speakerMode by JourneyService.speaker.collectAsStateWithLifecycle()
     DisposableEffect(audio) {
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) { headphonesConnected = isHeadphonesConnected(audio) }
@@ -315,16 +316,23 @@ private fun App(vm: AppViewModel = viewModel()) {
                 }
                 if (pickScreen == null) {
                     if (journey != null) {
-                        val activeVoice = s.saved.voice && headphonesConnected
+                        val activeVoice = s.saved.voice && (headphonesConnected || speakerMode)
                         RoundButton(
                             if (activeVoice) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
                             if (activeVoice) "Sesli yönlendirmeyi kapat" else "Sesli yönlendirmeyi aç",
                             tint = if (activeVoice) sr.cobalt else sr.muted,
                         ) {
-                            if (headphonesConnected) vm.setVoice(!s.saved.voice)
-                            else {
+                            if (headphonesConnected) {
+                                val next = !s.saved.voice
+                                vm.setVoice(next)
+                                if (!next) JourneyService.setSpeaker(false)
+                            } else if (activeVoice) {
+                                JourneyService.setSpeaker(false)
+                                vm.say("Hoparlör kapatıldı. Kulaklık takılınca sesli sürer.")
+                            } else {
                                 if (!s.saved.voice) vm.setVoice(true)
-                                vm.say("Sesli yönlendirme yalnızca kulaklık takılıyken çalışır.")
+                                JourneyService.setSpeaker(true)
+                                vm.say("Hoparlörden sesli yönlendirme açıldı.")
                             }
                         }
                     }

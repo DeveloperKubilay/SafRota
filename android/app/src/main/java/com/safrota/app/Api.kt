@@ -164,14 +164,79 @@ class Api(
         }
         val foot = streets.walk(a, z, 2700 * PACE)
         val p = l.plan(a, z, at, arriveBy, walk, near, far, foot?.let { (it.first / PACE).roundToInt() })
-        p.copy(routes = p.routes.map { drawn(it) }, walk = p.walk?.let { w -> if (foot == null) w else w.copy(legs = w.legs.map { it.copy(shape = encode(foot.second)) }) })
+        val shapeCache = HashMap<String, Encoded>()
+        p.copy(routes = p.routes.map { drawn(it, shapeCache) }, walk = p.walk?.let { w -> if (foot == null) w else w.copy(legs = w.legs.map { it.copy(shape = encode(foot.second)) }) })
     }
 
-    /** Araçların yolu, hattın haritadaki çizgisinden kesilir. */
-    private suspend fun drawn(r: Route) = r.copy(legs = r.legs.map { l ->
+    /** Araçların yolu, hattın haritadaki çizgisinden kesilir; alt varyantta sokak ağına oturtulur. */
+    private suspend fun drawn(r: Route, cache: MutableMap<String, Encoded>) = r.copy(legs = r.legs.map { l ->
         if (!l.isRide || l.lineId == null) l
-        else l.copy(shape = runCatching { l.by(line(l.lineId))?.shape }.getOrNull()?.takeIf { it.points.isNotEmpty() } ?: encode((listOf(l.from) + l.stops + l.to).map { LatLon(it.lat, it.lon) }))
+        else {
+            val key = "${l.lineId}|${l.from.id}|${l.to.id}|${l.stops.size}"
+            val cached = cache[key]
+            val shape = cached ?: run {
+                val detail = runCatching { line(l.lineId) }.getOrNull()
+                val matched = detail?.let { d -> l.by(d)?.shape?.takeIf { it.points.isNotEmpty() } ?: sliceFromLineShape(l, d) }
+                val snapped = matched ?: if (l.mode == "bus" && !metrobus(l.lineId)) snapBusToStreets(l) else null
+                (snapped ?: encode((listOf(l.from) + l.stops + l.to).map { LatLon(it.lat, it.lon) })).also { cache[key] = it }
+            }
+            l.copy(shape = shape)
+        }
     })
+
+    private fun sliceFromLineShape(l: Leg, detail: LineDetail): Encoded? {
+        val stops = listOf(l.from) + l.stops + l.to
+        if (stops.size < 2) return null
+        for (d in detail.dirs) {
+            val pts = decode(d.shape)
+            if (pts.size < 2) continue
+            val track = Track(pts)
+            var prev = 0.0
+            var firstAlong = -1.0
+            var lastAlong = -1.0
+            var ok = true
+            for ((idx, st) in stops.withIndex()) {
+                val proj = track.project(st.lat, st.lon, if (idx == 0) 0.0 else prev + 1.0, early = 25.0)
+                if (proj == null || proj.second > 100.0 || (idx > 0 && proj.first <= prev)) {
+                    ok = false
+                    break
+                }
+                if (idx == 0) firstAlong = proj.first
+                lastAlong = proj.first
+                prev = proj.first
+            }
+            if (ok && lastAlong > firstAlong) {
+                val out = listOf(LatLon(l.from.lat, l.from.lon)) + track.between(firstAlong, lastAlong) + LatLon(l.to.lat, l.to.lon)
+                return encode(out)
+            }
+        }
+        return null
+    }
+
+    private suspend fun snapBusToStreets(l: Leg): Encoded? {
+        val stops = listOf(l.from) + l.stops + l.to
+        if (stops.size < 2) return null
+        val out = ArrayList<LatLon>(stops.size * 4)
+        var snappedAny = false
+        for (i in 0 until stops.lastIndex) {
+            if (!kotlin.coroutines.coroutineContext.isActive) throw CancellationException()
+            val a = LatLon(stops[i].lat, stops[i].lon)
+            val b = LatLon(stops[i + 1].lat, stops[i + 1].lon)
+            val straight = meters(a.lat, a.lon, b.lat, b.lon)
+            val seg = if (straight <= 2500.0) {
+                val maxM = minOf(3000.0, maxOf(800.0, straight * 2.5))
+                streets.walk(a, b, maxM)?.second?.takeIf { it.size >= 2 }
+            } else null
+            if (seg != null) {
+                snappedAny = true
+                for (pt in seg) if (out.isEmpty() || out.last() != pt) out.add(pt)
+            } else {
+                if (out.isEmpty() || out.last() != a) out.add(a)
+                if (out.last() != b) out.add(b)
+            }
+        }
+        return if (snappedAny && out.size >= 2) encode(out) else null
+    }
 
     /** Yürüyüşlerin sokaktan çizgisi; yol yoksa düz çizgi kalır. */
     suspend fun walks(r: Route): Route = withContext(Dispatchers.Default) {

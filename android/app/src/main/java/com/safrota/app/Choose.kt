@@ -130,8 +130,15 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
         val candidates = cep.trips(from, to, time, arriveBy, limit, near?.let { cep.measured(it) }, far?.let { cep.measured(it) })
             .map { trimEnds(route(it, from, to), from, to) }
             .filter { !arriveBy || t(it.start) * 1000 > now() - 60_000 }
-            // Yürümekten çok daha uzun süren dolambaçlı seçenek gösterilmez.
-            .let { list -> if (foot != null) list.filter { it.seconds < foot.seconds * 1.4 + 300 } else list }
+            // Yürümekten çok daha uzun veya neredeyse aynı mesafeyi yürüyüp daha geç varan dolambaçlı seçenek gösterilmez.
+            .let { list ->
+                if (foot == null) list
+                else list.filter { r ->
+                    r.seconds < foot.seconds * 1.4 + 300 &&
+                        !(r.walkMeters >= foot.walkMeters * 0.85 && r.seconds >= foot.seconds) &&
+                        !(foot.walkMeters <= 1200 && r.seconds > foot.seconds + 180 && r.walkMeters >= foot.walkMeters * 0.6)
+                }
+            }
         var routes = curate(candidates, arriveBy)
         routes = routes.map { r -> r.copy(legs = r.legs.map { l -> if (l.isRide) l.copy(alts = alternatives(l.from.id!!, l.to.id!!, l.lineId!!)) else l }) }
         return Plan(routes, foot, foot != null && (routes.isEmpty() || foot.seconds <= routes[0].seconds))

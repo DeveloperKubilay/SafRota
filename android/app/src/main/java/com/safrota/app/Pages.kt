@@ -47,7 +47,7 @@ private fun Page(title: String, onBack: (() -> Unit)?, content: @Composable Colu
 }
 
 /** Dokununca en yakındakiler sıralanır; yerel yer verisinden gelir. */
-private val NEARBY = listOf("Eczane", "Market", "ATM", "Fırın", "Pastane", "Kafe", "Lokanta", "Hastane", "Tuvalet")
+private val NEARBY = listOf("Market", "Kafe", "Lokanta", "ATM", "Fırın", "Pastane", "Eczane", "Hastane", "Tuvalet", "Cami", "Otopark")
 
 @Composable
 fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
@@ -272,8 +272,8 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item {
                 Row(Modifier.fillMaxWidth().clickable(role = Role.Switch) { vm.setVoice(!s.saved.voice) }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Kulaklıktan sesli söyle", style = MaterialTheme.typography.titleSmall)
-                        Text("Kulaklık takılı değilse yalnız bildirim ve titreşim gelir.", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Sesli yönlendirme", style = MaterialTheme.typography.titleSmall)
+                        Text("Varsayılan olarak kulaklıkta çalışır; yolculuk sırasında üstten hoparlör için de açabilirsin.", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(s.saved.voice, null)
                 }

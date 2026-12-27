@@ -239,6 +239,25 @@ class ApiTest {
         assertTrue(board.rows.none { it.source == "live" && it.lineId == line.id })
     }
 
+    @Test fun `yurumekten mantiksiz kisa otobus secenegi elenir`() = runBlocking {
+        // Kuyubaşı -> Söğütlüçeşme: ~1.8 km yürüyüş; sunulan herhangi bir toplu taşıma rotası yürüyüşten anlamlı avantaj sağlamalı.
+        val sogutlucesme = LatLon(40.9905, 29.0290)
+        val p = api().plan("istanbul", Place("", kuyubasi.lat, kuyubasi.lon), Place("", sogutlucesme.lat, sogutlucesme.lon), null, false)
+        val foot = p.walk
+        if (foot != null) {
+            for (r in p.routes) {
+                assertTrue("Mantıksız rota: walk=${r.walkMeters}/${foot.walkMeters}, sec=${r.seconds}/${foot.seconds}",
+                    !(r.walkMeters >= foot.walkMeters * 0.85 && r.seconds >= foot.seconds))
+            }
+        }
+        // Ayrıca her otobüs adımının şekli en az 2 noktadan oluşmalı.
+        for (r in p.routes) {
+            for (l in r.legs.filter { it.isRide }) {
+                assertTrue(l.line, decode(l.shape).size >= 2)
+            }
+        }
+    }
+
     @Test fun `duyurular`() {
         assertEquals("Güzergahtaki yoğun trafik nedeniyle seferlerine", sentence("GÜZERGAHTAKI YOGUN TRAFIK NEDENIYLE SEFERLERINE"))
         val row = { t: String -> """{"HATKODU":"30M","MESAJ":"$t","GUNCELLEME_SAATI":"Kayit Saati: 06:10"}""" }

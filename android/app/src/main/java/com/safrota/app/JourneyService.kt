@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 @kotlinx.serialization.Serializable
-private data class Kept(val route: Route, val leg: Int = 0, val riding: Boolean = false)
+private data class Kept(val route: Route, val leg: Int = 0, val riding: Boolean = false, val speaker: Boolean = false)
 
 data class ActiveJourney(val route: Route, val state: JourneyState, val undo: Boolean = false)
 
@@ -83,7 +83,12 @@ class JourneyService : Service() {
         }
         destroyed = false
         val j = Journey(route, System.currentTimeMillis(), aboard)
-        if (saved != null) j.resume(saved.leg, saved.riding)
+        if (saved != null) {
+            j.resume(saved.leg, saved.riding)
+            speakerFlow.value = saved.speaker
+        } else {
+            speakerFlow.value = false
+        }
         journey = j
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(1, ongoing(route, j.state), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -95,6 +100,8 @@ class JourneyService : Service() {
                 .setContentText("Sürmesi için dokunup SafRota'yı aç.").setAutoCancel(true).setContentIntent(open()).build())
             journey = null
             active.value = null
+            speakerFlow.value = false
+            saveSpeaker = null
             stopSelf()
             return START_NOT_STICKY
         }
@@ -113,6 +120,7 @@ class JourneyService : Service() {
         wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "safrota:yolculuk").apply { acquire(left.coerceIn(600_000L, 6 * 3_600_000L)) }
         kept = null
         remember(route, j.state)
+        saveSpeaker = { remember(route, j.state) }
         step = { handle(route, j.next(System.currentTimeMillis())) }
         back = { j.undo(System.currentTimeMillis()); handle(route, emptyList()) }
         active.value = ActiveJourney(route, j.state)
@@ -174,7 +182,7 @@ class JourneyService : Service() {
 
     private var kept: Kept? = null
     private fun remember(route: Route, s: JourneyState) {
-        val k = Kept(route, s.leg, s.riding)
+        val k = Kept(route, s.leg, s.riding, speakerFlow.value)
         if (k == kept || s.done) return
         kept = k
         runCatching { keep.writeText(AppJson.encodeToString(Kept.serializer(), k)) }
@@ -241,9 +249,10 @@ class JourneyService : Service() {
         toAbandon?.let { audio.abandonAudioFocusRequest(it) }
     }
 
-    /** Yalnız kulaklık takılıyken konuşur; otobüste hoparlörden bağırmaz. */
+    /** Varsayılan olarak kulaklıkta konuşur; kişi üstten hoparlörü elle açarsa dışarıdan da söyler. */
     private fun speak(text: String) {
-        if (destroyed || !Store(this).read().voice || !isHeadphonesConnected(audio)) return
+        if (destroyed || !Store(this).read().voice) return
+        if (!isHeadphonesConnected(audio) && !speakerFlow.value) return
         if (!ttsReady) { unsaid = text; return }
         abandonFocus()
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -271,6 +280,8 @@ class JourneyService : Service() {
         wake?.takeIf { it.isHeld }?.release()
         wake = null
         active.value = null
+        speakerFlow.value = false
+        saveSpeaker = null
         step = null
         back = null
         journey = null
@@ -281,6 +292,7 @@ class JourneyService : Service() {
     override fun onDestroy() {
         destroyed = true
         abandonFocus()
+        saveSpeaker = null
         step = null
         back = null
         journey = null
@@ -304,6 +316,13 @@ class JourneyService : Service() {
         fun undo() { back?.invoke() }
         private val active = MutableStateFlow<ActiveJourney?>(null)
         val current: StateFlow<ActiveJourney?> = active
+        private val speakerFlow = MutableStateFlow(false)
+        val speaker: StateFlow<Boolean> = speakerFlow
+        private var saveSpeaker: (() -> Unit)? = null
+        fun setSpeaker(on: Boolean) {
+            speakerFlow.value = on
+            saveSpeaker?.invoke()
+        }
 
         private fun current(r: Route) = (epoch(r.end) ?: 0) + 1_800_000L > System.currentTimeMillis()
 
@@ -328,6 +347,7 @@ class JourneyService : Service() {
             return m.areNotificationsEnabled() && m.getNotificationChannel(ALERTS)?.importance != NotificationManager.IMPORTANCE_NONE
         }
         fun stop(context: Context) {
+            speakerFlow.value = false
             java.io.File(context.filesDir, "yolculuk.json").delete()
             (context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(2)
             context.stopService(Intent(context, JourneyService::class.java))

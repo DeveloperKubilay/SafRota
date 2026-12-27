@@ -204,12 +204,29 @@ fun RouteSheet(s: UiState, vm: AppViewModel, journey: ActiveJourney?, onStart: (
             Choice(if (following) (if (journey!!.state.done) "Kapat" else if (sure) "Bitirmek için tekrar dokun" else "Yolculuğu bitir") else if (replace) "Eskisini bitir, bunu başlat" else if (early) "Yolculuğu şimdiden başlat" else "Yolculuğu başlat", !following && !early, Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 54.dp), if (following) null else R.drawable.ic_navigation) { if (following) { if (journey!!.state.done) { onStop(); vm.goHome() } else if (sure) onStop() else sure = true } else if (journey != null && !journey.state.done && !replace) replace = true else { replace = false; onStart() } }
         }
         if (replace && !following) item { Note("Şu an başka bir yolculuğu takip ediyorsun.") }
-        else if (!following && r.legs.any { it.isRide }) item { Note("İneceğin durağa yaklaşınca haber veririz, ekran kapalıyken bile." + (if (s.city?.live == true && r.legs.any { it.mode == "bus" }) " Binmeni beklerken otobüsün yaklaşınca da haber veririz." else "") + if (s.saved.voice) " Kulaklık takılıysa sesli söyleriz." else "") }
+        else if (!following && r.legs.any { it.isRide }) item { Note("İneceğin durağa yaklaşınca haber veririz, ekran kapalıyken bile." + (if (s.city?.live == true && r.legs.any { it.mode == "bus" }) " Binmeni beklerken otobüsün yaklaşınca da haber veririz." else "") + if (s.saved.voice) " Kulaklık takılıysa sesli söyleriz; istersen üstten hoparlörü de açabilirsin." else "") }
         if (!following) item {
             Choice("Paylaş", false, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth(), R.drawable.ic_share) { share(context, r, s.to?.name) }
         } else item { Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Choice("Yolculuğunu paylaş", false, Modifier.fillMaxWidth(), R.drawable.ic_share) { share(context, r, s.to?.name) } } }
         item { Spacer(Modifier.height(8.dp)) }
-        r.legs.forEachIndexed { i, l -> item(key = "leg$i") { if (l.isRide) RideBlock(r, i, vm, { reach(r, i) }, !following && r.legs.indexOfFirst { it.isRide } == i) else WalkBlock(l, i == 0, i == r.legs.lastIndex, s, r.legs.getOrNull(i + 1)?.from?.name) } }
+        val activeLeg = if (following && !journey!!.state.done) journey.state.leg else -1
+        val firstRideIdx = r.legs.indexOfFirst { it.isRide }
+        r.legs.forEachIndexed { i, l ->
+            item(key = "leg$i") {
+                if (l.isRide) {
+                    val isCurrentWait = activeLeg == i && !journey!!.state.riding
+                    val isNextRide = following && activeLeg in 0 until i && r.legs.subList(activeLeg, i).none { it.isRide }
+                    val isFirstPreview = !following && firstRideIdx == i
+                    RideBlock(
+                        r, i, vm,
+                        reach = { if (isCurrentWait) null else reach(r, i) },
+                        isCurrentWait = isCurrentWait,
+                        autoFetch = isCurrentWait || isNextRide || isFirstPreview,
+                        showWalkHint = (isFirstPreview || isNextRide) && !isCurrentWait,
+                    )
+                } else WalkBlock(l, i == 0, i == r.legs.lastIndex, s, r.legs.getOrNull(i + 1)?.from?.name)
+            }
+        }
     }
 }
 
@@ -305,12 +322,12 @@ internal fun ArrivalListContent(l: Leg, got: Arrivals?, failed: Boolean, vm: App
 }
 
 @Composable
-private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> String?, first: Boolean) {
+private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> String?, isCurrentWait: Boolean, autoFetch: Boolean, showWalkHint: Boolean) {
     val l = route.legs[index]
     var open by remember { mutableStateOf(false) }
     var arrivals by remember { mutableStateOf(false) }
-    val since = remember(l) { reach() } // her çizimde değişip listeyi baştan yüklemesin
-    val (got, failed) = rememberArrivals(l, since, first || arrivals, vm)
+    val since = remember(l, isCurrentWait) { reach() } // yürürken ve beklerken doğru pencereyi kullan
+    val (got, failed) = rememberArrivals(l, since, autoFetch || arrivals, vm)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
@@ -341,14 +358,15 @@ private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> S
             else -> clock(l.from.time)
         }
     }
-    val c = hex(legHex(route, index))
+    val colorHex = legHex(route, index)
+    val c = hex(colorHex)
     Column {
         StripStop(l.from.name, c, first = true, last = false, note = clock(l.from.time))
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Bar(c)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Durağa geliş saatleri") { arrivals = !arrivals }, verticalAlignment = Alignment.CenterVertically) {
-                    RidePlates(l)
+                    RidePlates(l, tintHex = colorHex)
                     Text(if (l.head.isBlank() || l.alts.isNotEmpty() && !metrobus(l.lineId)) l.modeText() else "${l.head} yönü", Modifier.weight(1f).padding(horizontal = 10.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (nextRow?.source == "live") {
@@ -360,7 +378,7 @@ private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> S
                     }
                 }
                 if (l.alts.isNotEmpty() && !metrobus(l.lineId)) Text("Hangisi önce gelirse binebilirsin.", Modifier.padding(top = 4.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
-                if (arrivals && first && since != null) Text("Durağa vardığında gelecek araçlar", Modifier.padding(top = 6.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                if (arrivals && showWalkHint && since != null) Text("Durağa vardığında gelecek araçlar", Modifier.padding(top = 6.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 if (arrivals) ArrivalListContent(l, got, failed, vm, Modifier.padding(top = 6.dp))
                 val n = l.stops.size + 1
                 Text("$n durak, ${if (l.approx) "yaklaşık " else ""}${duration(l.seconds)}" + if (l.stops.isEmpty()) "" else if (open) "  gizle" else "  durakları göster",

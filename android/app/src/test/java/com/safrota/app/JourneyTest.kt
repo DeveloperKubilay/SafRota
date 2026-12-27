@@ -412,4 +412,12 @@ class JourneyTest {
         assertEquals("Sabiha Gökçen Terminalinden", stopFrom("Sabiha Gökçen Terminali"))
         assertEquals("Sabiha Gökçen Terminaline", stopTo("Sabiha Gökçen Terminali"))
     }
+
+    @Test fun `hoparlor varsayilan kapali ve acilip kapanabilir`() {
+        assertFalse(JourneyService.speaker.value)
+        JourneyService.setSpeaker(true)
+        assertTrue(JourneyService.speaker.value)
+        JourneyService.setSpeaker(false)
+        assertFalse(JourneyService.speaker.value)
+    }
 }
