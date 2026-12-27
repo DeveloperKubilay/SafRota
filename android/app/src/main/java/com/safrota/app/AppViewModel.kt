@@ -450,7 +450,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(findFailed = true, trouble = reason(e), finding = false) }
                 return@launch
             }
-            val needOnline = local.isEmpty() || looksLikeAddress(trimmed)
+            val needOnline = local.isEmpty() || shouldSearchOnline(trimmed)
             _state.update { it.copy(found = local, finding = needOnline) }
             if (!needOnline) return@launch
             val remote = try {
@@ -460,7 +460,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(found = mergePlaces(remote, local), finding = false) }
+            _state.update { it.copy(found = mergeSearchResults(trimmed, remote, local, roundedNear), finding = false) }
         }
     }
 

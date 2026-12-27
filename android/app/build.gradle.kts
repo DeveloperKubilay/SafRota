@@ -14,8 +14,8 @@ android {
         minSdk = 26
         // Play için 36 gerekiyor; SDK 36 kurulunca compileSdk ile birlikte yükseltilecek.
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.8.11"
+        versionCode = 20
+        versionName = "0.8.12"
     }
     androidResources {
         noCompress += listOf("pbf")

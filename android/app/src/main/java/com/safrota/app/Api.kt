@@ -186,11 +186,11 @@ class Api(
 
     suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null): List<Place> = withContext(Dispatchers.Default) {
         val local = searchLocal(city, q, near)
-        if (local.isNotEmpty() && !looksLikeAddress(q)) return@withContext local
+        if (local.isNotEmpty() && !shouldSearchOnline(q)) return@withContext local
         val remote = searchOnline(q, near, bounds, cityName)
         if (local.isEmpty()) return@withContext remote
         if (remote.isEmpty()) return@withContext local
-        mergePlaces(remote, local)
+        mergeSearchResults(q, remote, local, near)
     }
     /** Haritaya yaklaşınca görünen dükkânlar; [y] ve [x] derecenin yüzde biri. */
     suspend fun shops(y: Int, x: Int): List<Place> = withContext(Dispatchers.Default) { places.square(y, x) }
@@ -208,11 +208,39 @@ class Api(
 
 private val ADDR_NO_PREFIX = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(?=\\d)", RegexOption.IGNORE_CASE)
 private val ADDR_MAH_PREFIX = Regex("\\bmah\\w{0,2}\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
+private val ADDR_CAD_PREFIX = Regex("\\b(?:cad|cd)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
+private val ADDR_SOK_PREFIX = Regex("\\b(?:sok|sk)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
+private val ADDR_BLV_PREFIX = Regex("\\bblv\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
+private val SLASH_HOUSE_NUM = Regex("(\\d+)\\s*/\\s*[A-Za-z0-9]+")
+private val TRANSIT_LINE_CODE = Regex("^[A-Za-zÇĞİÖŞÜçğıöşü]{0,2}\\d{1,3}[A-Za-z]{0,2}$")
+private val NEARBY_CATEGORY_KEYS = setOf(
+    "eczane", "market", "atm", "firin", "pastane", "kafe", "lokanta", "hastane", "tuvalet",
+    "restoran", "banka", "bakkal", "cami", "park", "otopark", "kuafor", "berber", "benzinlik", "kargo",
+)
 
 internal fun looksLikeAddress(q: String): Boolean {
     val t = q.trim()
     return t.length >= 4 && t.any { it.isDigit() } && t.any { it.isLetter() }
 }
+
+internal fun shouldSearchOnline(q: String): Boolean {
+    val t = q.trim()
+    if (t.length < 3) return false
+    if (fold(t) in NEARBY_CATEGORY_KEYS) return false
+    if (TRANSIT_LINE_CODE.matches(t)) return false
+    return true
+}
+
+internal fun normalizeTurkishAddress(q: String): String {
+    var s = ADDR_MAH_PREFIX.replace(q.trim(), "Mahallesi")
+    s = ADDR_CAD_PREFIX.replace(s, "Caddesi")
+    s = ADDR_SOK_PREFIX.replace(s, "Sokağı")
+    s = ADDR_BLV_PREFIX.replace(s, "Bulvarı")
+    return s.replace(Regex("\\s+"), " ").trim()
+}
+
+private fun stripSlashAndNo(q: String): String =
+    ADDR_NO_PREFIX.replace(SLASH_HOUSE_NUM.replace(q, "$1"), "").replace(Regex("\\s+"), " ").trim()
 
 internal fun mergePlaces(primary: List<Place>, secondary: List<Place>, limit: Int = 15): List<Place> {
     if (primary.isEmpty()) return secondary.take(limit)
@@ -225,6 +253,42 @@ internal fun mergePlaces(primary: List<Place>, secondary: List<Place>, limit: In
         }
     }
     return merged
+}
+
+internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Place>, near: LatLon, limit: Int = 15): List<Place> {
+    if (looksLikeAddress(q)) return mergePlaces(remote, local, limit)
+    if (remote.isEmpty()) return local.take(limit)
+    if (local.isEmpty()) return remote.take(limit)
+    val deduped = ArrayList<Place>(remote.size + local.size)
+    for (p in remote + local) {
+        val dupIdx = deduped.indexOfFirst { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }
+        if (dupIdx < 0) deduped.add(p)
+        else if (p.area.length > deduped[dupIdx].area.length) deduped[dupIdx] = p
+    }
+    val qFold = fold(q.trim())
+    val qWords = qFold.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 2 }
+    return deduped.sortedWith(
+        compareBy<Place>(
+            { p ->
+                val nameFold = fold(p.name)
+                val combined = "$nameFold ${fold(p.area)}"
+                when {
+                    qWords.isNotEmpty() && qWords.all { it in nameFold } -> 0
+                    qWords.isNotEmpty() && qWords.all { it in combined } -> 1
+                    else -> 2
+                }
+            },
+            { p ->
+                val nameFold = fold(p.name)
+                when {
+                    nameFold == qFold -> 0
+                    nameFold.startsWith(qFold) -> 1
+                    else -> 2
+                }
+            },
+            { p -> meters(near.lat, near.lon, p.lat, p.lon) / 1000.0 },
+        ),
+    ).take(limit)
 }
 
 internal fun parsePhoton(json: String, near: LatLon): List<Place> {
@@ -292,7 +356,7 @@ internal fun formatGeocodedAddress(
     val title = when {
         streetLine.isNotBlank() -> {
             val featureNorm = feature?.let { ADDR_NO_PREFIX.replace(it, "").trim() }
-            if (feature != null && !featureNorm.equals(num, true) && !feature.equals(street, true) && !feature.equals(adminArea, true) && !feature.all { it.isDigit() }) {
+            if (feature != null && feature.length > 1 && !featureNorm.equals(num, true) && !feature.equals(street, true) && !feature.equals(adminArea, true) && !feature.all { it.isDigit() }) {
                 "$feature ($streetLine)"
             } else streetLine
         }
@@ -309,7 +373,7 @@ internal fun formatGeocodedAddress(
 }
 
 private suspend fun fetchGeocode(geocoder: Geocoder, query: String, bbox: List<Double>?): List<Address> = try {
-    withTimeoutOrNull(2_500L) {
+    withTimeoutOrNull(3_000L) {
         if (Build.VERSION.SDK_INT >= 33) {
             suspendCancellableCoroutine { cont ->
                 val listener = object : Geocoder.GeocodeListener {
@@ -339,7 +403,7 @@ private suspend fun fetchGeocode(geocoder: Geocoder, query: String, bbox: List<D
 
 private suspend fun systemGeocode(context: Context, q: String, near: LatLon, bounds: List<Double>?, cityName: String?): List<Place> {
     if (!runCatching { Geocoder.isPresent() }.getOrDefault(false)) return emptyList()
-    val cleaned = ADDR_MAH_PREFIX.replace(q.trim(), "Mahallesi")
+    val cleaned = normalizeTurkishAddress(q)
     val fullQuery = if (!cityName.isNullOrBlank() && fold(cityName) !in fold(cleaned)) "$cleaned, $cityName" else cleaned
     val bbox = listOf(
         bounds?.takeIf { it.size == 4 }?.let { it[0] - 0.05 } ?: (near.lat - 0.5),
@@ -348,7 +412,14 @@ private suspend fun systemGeocode(context: Context, q: String, near: LatLon, bou
         bounds?.takeIf { it.size == 4 }?.let { it[3] + 0.05 } ?: (near.lon + 0.5),
     )
     val geocoder = Geocoder(context, TR)
-    val addresses = fetchGeocode(geocoder, fullQuery, bbox).ifEmpty { fetchGeocode(geocoder, fullQuery, null) }
+    var addresses = fetchGeocode(geocoder, fullQuery, bbox).ifEmpty { fetchGeocode(geocoder, fullQuery, null) }
+    if (addresses.isEmpty()) {
+        val stripped = stripSlashAndNo(cleaned)
+        if (stripped != cleaned && stripped.length >= 3) {
+            val fallbackQuery = if (!cityName.isNullOrBlank() && fold(cityName) !in fold(stripped)) "$stripped, $cityName" else stripped
+            addresses = fetchGeocode(geocoder, fallbackQuery, bbox).ifEmpty { fetchGeocode(geocoder, fallbackQuery, null) }
+        }
+    }
     val out = ArrayList<Place>(6)
     for (a in addresses) {
         if (!a.hasLatitude() || !a.hasLongitude()) continue
@@ -415,12 +486,10 @@ private suspend fun systemReverseGeocode(context: Context, lat: Double, lon: Dou
     )?.name
 }
 
-private suspend fun photonSearch(q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.IO) {
-    val cleaned = ADDR_MAH_PREFIX.replace(ADDR_NO_PREFIX.replace(q.trim(), ""), "mahallesi")
-    val encoded = URLEncoder.encode(cleaned, "UTF-8")
-    val bboxParam = bounds?.takeIf { it.size == 4 }?.let { "&bbox=${it[1] - 0.05},${it[0] - 0.05},${it[3] + 0.05},${it[2] + 0.05}" }.orEmpty()
+private fun fetchPhoton(query: String, near: LatLon, bboxParam: String): List<Place> {
+    val encoded = URLEncoder.encode(query, "UTF-8")
     val url = "https://photon.komoot.io/api?q=$encoded&lat=${near.lat}&lon=${near.lon}&limit=8$bboxParam"
-    try {
+    return try {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 3_000
             readTimeout = 4_000
@@ -437,4 +506,15 @@ private suspend fun photonSearch(q: String, near: LatLon, bounds: List<Double>? 
     } catch (_: Exception) {
         emptyList()
     }
+}
+
+private suspend fun photonSearch(q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.IO) {
+    val cleaned = normalizeTurkishAddress(ADDR_NO_PREFIX.replace(q.trim(), ""))
+    val bboxParam = bounds?.takeIf { it.size == 4 }?.let { "&bbox=${it[1] - 0.05},${it[0] - 0.05},${it[3] + 0.05},${it[2] + 0.05}" }.orEmpty()
+    val first = fetchPhoton(cleaned, near, bboxParam)
+    if (first.isNotEmpty()) return@withContext first
+    if (SLASH_HOUSE_NUM.containsMatchIn(cleaned)) {
+        return@withContext fetchPhoton(SLASH_HOUSE_NUM.replace(cleaned, "$1"), near, bboxParam)
+    }
+    emptyList()
 }

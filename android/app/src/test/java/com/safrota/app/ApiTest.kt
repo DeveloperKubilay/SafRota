@@ -72,6 +72,8 @@ class ApiTest {
         assertEquals("Örnek Plaza (Atatürk Cd. No:12)", p2.name)
         val p3 = formatGeocodedAddress("Bağdat Cd.", "No:149", "No:149", "Fenerbahçe", "Kadıköy", "İstanbul", null, 40.98, 29.04)!!
         assertEquals("Bağdat Cd. No:149", p3.name)
+        val p4 = formatGeocodedAddress("Bağdat Caddesi", "42", "b", "Fenerbahçe", "Kadıköy", "İstanbul", null, 40.98, 29.04)!!
+        assertEquals("Bağdat Caddesi No:42", p4.name)
     }
 
     @Test fun `adres tespiti ve sonuc birlestirme`() {
@@ -88,6 +90,27 @@ class ApiTest {
         assertEquals(2, merged.size)
         assertEquals("Fenerbahçe, İstanbul", merged[0].area)
         assertEquals("Bağdat Caddesi", merged[1].name)
+
+        assertTrue(shouldSearchOnline("Moda Kahve"))
+        assertTrue(shouldSearchOnline("Bağdat Caddesi"))
+        assertTrue(shouldSearchOnline("Bağdat Caddesi No:42/B"))
+        assertTrue(!shouldSearchOnline("19F"))
+        assertTrue(!shouldSearchOnline("M4"))
+        assertTrue(!shouldSearchOnline("Eczane"))
+        assertTrue(!shouldSearchOnline("ab"))
+
+        assertEquals("Bağdat Caddesi No:42/B", normalizeTurkishAddress("Bağdat Cd. No:42/B"))
+        assertEquals("Moda Sokağı Kadıköy Mahallesi", normalizeTurkishAddress("Moda Sk. Kadıköy Mah."))
+
+        val shopRemote = listOf(Place("Yıldız Börek", 40.9900, 29.0500, "place", "Kadıköy, İstanbul"))
+        val shopLocal = listOf(Place("Yıldız Parkı", 40.9862, 29.0481, "place", "Kadıköy"))
+        val rankedShop = mergeSearchResults("Yıldız Börek", shopRemote, shopLocal, kuyubasi)
+        assertEquals("Yıldız Börek", rankedShop[0].name)
+
+        val addrRemote = listOf(Place("Bağdat Caddesi No:42/B", 40.9810, 29.0424, "place", "Feneryolu, İstanbul"))
+        val addrLocal = listOf(Place("Bağdat Caddesi", 40.9800, 29.0420, "street", "Kadıköy"))
+        val rankedAddr = mergeSearchResults("Bağdat Caddesi No:42/B", addrRemote, addrLocal, kuyubasi)
+        assertEquals("Bağdat Caddesi No:42/B", rankedAddr[0].name)
     }
 
     @Test fun `izmir canli`() = runBlocking {

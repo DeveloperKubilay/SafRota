@@ -133,7 +133,7 @@ class Places(private val open: (String) -> InputStream?) {
     /** Haritaya yaklaşınca görünen yerler; [y] ve [x] derecenin yüzde biri. */
     fun square(y: Int, x: Int): List<Place> {
         val t = tile(floor(y / 20.0).toInt(), floor(x / 25.0).toInt()) ?: return emptyList()
-        val sorted = (0 until t.size).filter { t.lat[it] / 1000 == y && t.lon[it] / 1000 == x && (t.sure[it] == 0.toByte() || t.sure[it] >= 92) && t.types[t.type[it]].first !in HIDDEN }
+        val sorted = (0 until t.size).filter { t.lat[it] / 1000 == y && t.lon[it] / 1000 == x && (t.sure[it] == 0.toByte() || t.sure[it] >= 85) && t.types[t.type[it]].first !in HIDDEN }
             .sortedByDescending {
                 val type = t.types[t.type[it]].first
                 val boost = if (type == "university" || MAJOR.containsMatchIn(type)) 1000 else 0
