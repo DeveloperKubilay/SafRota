@@ -31,9 +31,18 @@ def yol_rengi(k):
     return "yolKenar" if kenar else "yol"
 
 
-def uret(stil, r):
+FONT_ESLE = {
+    "Noto Sans Regular": "NotoSans-Regular",
+    "Noto Sans Bold": "NotoSans-Bold",
+    "Noto Sans Italic": "NotoSans-Italic",
+}
+
+
+def uret(stil, r, koyu=False):
     s = json.loads(json.dumps(stil))
-    s["sources"].pop("ne2_shaded")
+    s["sources"].pop("ne2_shaded", None)
+    s["sprite"] = "asset://sprites/ofm"
+    s["glyphs"] = "asset://glyphs/{fontstack}/{range}.pbf"
     katman = []
     for l in s["layers"]:
         k, p = l["id"], l.setdefault("paint", {})
@@ -48,8 +57,8 @@ def uret(stil, r):
             p.update({"fill-color": r["bina"], "fill-outline-color": r["binaKenar"]})
             l.pop("maxzoom", None)
             l["minzoom"] = 14.5
-        elif k.startswith("waterway"):
-            p["line-color" if l["type"] == "line" else "text-color"] = r["su" if l["type"] == "line" else "yaziSu"]
+        elif k.startswith("waterway") and l["type"] == "line":
+            p["line-color"] = r["su"]
         elif k.startswith(("tunnel", "road", "bridge")):
             p["line-color"] = r[yol_rengi(k)]
         elif k.startswith("aeroway"):
@@ -58,8 +67,10 @@ def uret(stil, r):
             p["line-color"] = r["sinir"]
         elif l["type"] == "symbol":
             g = l["layout"]
+            if isinstance(g.get("text-font"), list):
+                g["text-font"] = [FONT_ESLE.get(fn, fn) for fn in g["text-font"]]
             p["text-halo-color"], p["text-halo-width"], p["text-halo-blur"] = r["hale"], 1.4, 0
-            if k.startswith("water_name"):
+            if k.startswith(("water_name", "waterway")):
                 p["text-color"] = r["yaziSu"]
             elif k.startswith("poi"):
                 p["text-color"] = r["yazSoluk"]
@@ -72,11 +83,34 @@ def uret(stil, r):
             elif "shield" not in k:
                 p["text-color"] = r["yazi"]
             if "shield" in k:
-                p.pop("text-halo-color"), p.pop("text-halo-width")
+                p.pop("text-halo-color", None), p.pop("text-halo-width", None)
                 l["minzoom"] = 11
             elif "text-field" in g:
                 g["text-field"] = ["coalesce", ["get", "name:tr"], ["get", "name"]]
         katman.append(l)
+        if k == "building":
+            hn_paint = {
+                "text-color": "#8E9DBB" if koyu else "#64748B",
+                "text-halo-color": "#0E1528" if koyu else "rgba(255,255,255,0.85)",
+                "text-halo-width": 1.2,
+            }
+            if koyu:
+                hn_paint["text-halo-blur"] = 0
+            katman.append({
+                "id": "housenumber",
+                "type": "symbol",
+                "source": "openmaptiles",
+                "source-layer": "housenumber",
+                "minzoom": 16,
+                "layout": {
+                    "text-field": ["get", "housenumber"],
+                    "text-font": ["NotoSans-Regular"],
+                    "text-size": ["interpolate", ["linear"], ["zoom"], 16, 9.5, 19, 11.5],
+                    "text-padding": 4,
+                    "text-allow-overlap": False,
+                },
+                "paint": hn_paint,
+            })
     s["layers"] = katman
     s["name"] = "SafRota"
     return s
@@ -84,6 +118,6 @@ def uret(stil, r):
 
 if __name__ == "__main__":
     kaynak = json.load(open(os.path.join(KOK, "liberty.json"), encoding="utf8"))
-    for ad, renk in (("harita-acik.json", ACIK), ("harita-koyu.json", KOYU)):
+    for ad, renk, koyu in (("harita-acik.json", ACIK, False), ("harita-koyu.json", KOYU, True)):
         with open(os.path.join(HEDEF, ad), "w", encoding="utf8") as f:
-            json.dump(uret(kaynak, renk), f, ensure_ascii=False, separators=(",", ":"))
+            json.dump(uret(kaynak, renk, koyu), f, ensure_ascii=False, separators=(",", ":"))

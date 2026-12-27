@@ -26,7 +26,7 @@ class JourneyTest {
         val said = ArrayList<String>()
         var km = 0.0; var min = 0.0
         while (km <= 5.5) { said += j.at(km, min).map { it.title }; km += 0.05; min += 0.1 }
-        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta inin", "Bu durakta inin", "Hedefinize ulaştınız"), said)
+        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta in", "Bu durakta in", "Hedefine ulaştın"), said)
         assertTrue(j.state.done)
     }
 
@@ -36,7 +36,7 @@ class JourneyTest {
         val said = ArrayList<Alert>()
         var min = 5.0
         while (min < 16) { said += j.onTick(t0 + (min * 60_000).toLong()); min += 0.25 }
-        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta inin", "Bu durakta inin"), said.map { it.title })
+        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta in", "Bu durakta in"), said.map { it.title })
         assertTrue(said.all { "tahmin" in it.text })
     }
 
@@ -70,7 +70,7 @@ class JourneyTest {
         val j = Journey(route.copy(legs = route.legs.filter { it.isRide }.take(1)))
         j.at(0.29, 4.0); j.at(1.3, 7.0); j.at(3.3, 11.0); j.at(4.6, 13.5)
         j.at(5.3, 15.5, off = 400.0); j.at(5.3, 15.6, off = 420.0)
-        assertEquals(listOf("Durağı geçmiş olabilirsiniz"), j.at(5.3, 15.7, off = 440.0).map { it.title })
+        assertEquals(listOf("Durağı geçmiş olabilirsin"), j.at(5.3, 15.7, off = 440.0).map { it.title })
         assertTrue(j.state.done)
     }
 
@@ -80,7 +80,7 @@ class JourneyTest {
         assertEquals(1, j.state.stopsLeft)
         j.at(5.3, 15.5, off = 400.0); j.at(5.3, 15.6, off = 420.0)
         assertEquals(1, j.state.leg) // tek tük bozuk konum indirmez
-        assertEquals(listOf("Durağı geçmiş olabilirsiniz"), j.at(5.3, 15.7, off = 440.0).map { it.title })
+        assertEquals(listOf("Durağı geçmiş olabilirsin"), j.at(5.3, 15.7, off = 440.0).map { it.title })
         assertEquals(2, j.state.leg)
         assertFalse(j.state.riding)
     }
@@ -90,7 +90,7 @@ class JourneyTest {
         j.resume(1, true)
         assertTrue(j.state.riding)
         assertEquals(listOf("2 durak kaldı"), j.at(3.3, 11.0).map { it.title })
-        assertEquals(listOf("Bu durakta inin"), j.at(5.28, 15.0).map { it.title })
+        assertEquals(listOf("Bu durakta in"), j.at(5.28, 15.0).map { it.title })
     }
 
     private fun Journey.drive(km: Double, sec: Double, speed: Float, off: Double = 0.0) = onLocation(41.0 + off / 111_195, lon(km), 10f, t0 + (sec * 1000).toLong(), speed)
@@ -188,11 +188,11 @@ class JourneyTest {
         val j = Journey(Route(iso(0.0), iso(20.0), 1200, legs = listOf(ride, Leg("walk", from = ride.to, to = end))), t0)
         j.at(1.3, 7.0); j.at(3.3, 11.0); j.at(4.6, 13.0)
         assertEquals(1, j.state.stopsLeft)
-        assertTrue(j.at(5.3, 18.0, off = 320.0).none { it.title == "Hedefinize ulaştınız" })
+        assertTrue(j.at(5.3, 18.0, off = 320.0).none { it.title == "Hedefine ulaştın" })
         j.at(5.3, 19.0, off = 320.0)
         val said = j.at(5.3, 19.6, off = 320.0).map { it.title }
         assertTrue(j.state.done)
-        assertEquals(listOf("Hedefinize ulaştınız"), said)
+        assertEquals(listOf("Hedefine ulaştın"), said)
     }
 
     @Test fun `hedefin yanindan gecen arac yolculugu bitirmez`() {
@@ -201,7 +201,7 @@ class JourneyTest {
         j.at(1.3, 7.0); j.at(4.3, 13.0)
         j.at(4.8, 14.0); j.at(4.82, 14.7) // hedefin önünde kısa trafik
         assertFalse(j.state.done)
-        assertEquals(listOf("Bu durakta inin"), j.at(5.28, 15.6).map { it.title })
+        assertEquals(listOf("Bu durakta in"), j.at(5.28, 15.6).map { it.title })
     }
 
     @Test fun `tek bozuk konum yolculugu bitirmez`() {
@@ -209,7 +209,7 @@ class JourneyTest {
         j.at(0.29, 4.0); j.at(1.3, 7.0); j.at(3.3, 11.0); j.at(4.6, 13.5)
         assertTrue(j.at(5.0, 14.0, off = 500.0).isEmpty())
         assertTrue(j.at(5.0, 14.1, off = 500.0, acc = 100f).isEmpty())
-        assertEquals(listOf("Bu durakta inin"), j.at(5.28, 15.0).map { it.title })
+        assertEquals(listOf("Bu durakta in"), j.at(5.28, 15.0).map { it.title })
     }
 
     @Test fun `geciken otobusu beklerken saat bindirmez`() {
@@ -245,7 +245,7 @@ class JourneyTest {
         val said = ArrayList<String>()
         var km = 1.8; min = 14.2
         while (km <= 5.3) { said += j.at(km, min).map { it.title }; km += 0.05; min += 0.1 }
-        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta inin", "Bu durakta inin"), said)
+        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta in", "Bu durakta in"), said)
     }
 
     @Test fun `saat indin dese de konum hattaysa yolculuk surer`() {
@@ -282,7 +282,7 @@ class JourneyTest {
             stops = listOf(p("B", 2.0, 0.0, 5.0), p("C", 2.0, 2.0, 10.0), p("D", 1.0, 2.0, 14.0)))
         val j = Journey(Route(iso(0.0), iso(20.0), 1200, legs = listOf(loop)))
         var x = 0.0; var min = 0.0
-        while (x < 1.9) { assertTrue(j.at(x, min).none { it.title == "Bu durakta inin" }); x += 0.1; min += 0.25 }
+        while (x < 1.9) { assertTrue(j.at(x, min).none { it.title == "Bu durakta in" }); x += 0.1; min += 0.25 }
         assertTrue(j.state.stopsLeft >= 4)
     }
 
@@ -295,7 +295,7 @@ class JourneyTest {
         val j = Journey(r); val said = ArrayList<String>()
         var km = 1.0; var min = 0.0
         while (km <= 5.0) { said += j.at(km, min).map { it.title }; km += 0.1; min += 0.2 }
-        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta inin", "Bu durakta inin"), said)
+        assertEquals(listOf("2 durak kaldı", "Sıradaki durakta in", "Bu durakta in"), said)
         assertTrue(j.state.done)
     }
 
@@ -333,14 +333,14 @@ class JourneyTest {
         val j = Journey(route.copy(legs = listOf(leg)))
         j.at(5.3, 0.0)
         val a = j.at(5.5, 3.0).single()
-        assertEquals("Hedefinize ulaştınız", a.title)
+        assertEquals("Hedefine ulaştın", a.title)
         assertEquals("Kadıköy", a.text)
     }
 
     @Test fun `yalniz yuruyus rotasi biter`() {
         val j = Journey(route.copy(legs = listOf(route.legs.last())))
         j.at(5.3, 0.0)
-        assertEquals("Hedefinize ulaştınız", j.at(5.5, 3.0).single().title)
+        assertEquals("Hedefine ulaştın", j.at(5.5, 3.0).single().title)
     }
 
     @Test fun `metrobus turuncu ve ardisik otobus aktarmalari farkli renktedir`() {
@@ -390,5 +390,26 @@ class JourneyTest {
         assertEquals("kadikoy iskele", fold("KADIKÖY İSKELE"))
         assertEquals("1 sa 5 dk", duration(3900)); assertEquals("1 dk", duration(10))
         assertEquals("120 m", distance(118.0)); assertEquals("1,5 km", distance(1500.0))
+    }
+
+    @Test fun `durak adlari cift ek olmadan cekimlenir`() {
+        assertEquals("Kadıköy durağı", stopPlain("Kadıköy"))
+        assertEquals("Kadıköy durağından", stopFrom("Kadıköy"))
+        assertEquals("Kadıköy durağına", stopTo("Kadıköy"))
+        assertEquals("Beşiktaş Durağı", stopPlain("Beşiktaş Durağı"))
+        assertEquals("Beşiktaş Durağından", stopFrom("Beşiktaş Durağı"))
+        assertEquals("Beşiktaş Durağına", stopTo("Beşiktaş Durağı"))
+        assertEquals("Kadıköy İskelesi", stopPlain("Kadıköy İskelesi"))
+        assertEquals("Kadıköy İskelesinden", stopFrom("Kadıköy İskelesi"))
+        assertEquals("Kadıköy İskelesine", stopTo("Kadıköy İskelesi"))
+        assertEquals("Taksim İstasyonu", stopPlain("Taksim İstasyonu"))
+        assertEquals("Taksim İstasyonundan", stopFrom("Taksim İstasyonu"))
+        assertEquals("Taksim İstasyonuna", stopTo("Taksim İstasyonu"))
+        assertEquals("Esenler Otogarı", stopPlain("Esenler Otogarı"))
+        assertEquals("Esenler Otogarından", stopFrom("Esenler Otogarı"))
+        assertEquals("Esenler Otogarına", stopTo("Esenler Otogarı"))
+        assertEquals("Sabiha Gökçen Terminali", stopPlain("Sabiha Gökçen Terminali"))
+        assertEquals("Sabiha Gökçen Terminalinden", stopFrom("Sabiha Gökçen Terminali"))
+        assertEquals("Sabiha Gökçen Terminaline", stopTo("Sabiha Gökçen Terminali"))
     }
 }

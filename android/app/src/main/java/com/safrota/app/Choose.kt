@@ -171,9 +171,9 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
         val c = cep.calls[stop]; val out = ArrayList<BoardRow>(); val seen = HashSet<String>()
         for (k in c.indices step 2) {
             val p = cep.patterns[c[k]]; val at = c[k + 1]; val l = cep.lines[p.line]
-            if (!wanted(p, at)) continue
+            if (at == p.stops.lastIndex || !wanted(p, at)) continue
             for (v in buses[l.short].orEmpty()) {
-                if (v.way != p.code || p.code.isEmpty() || v.id in seen) continue
+                if (v.near.isEmpty() || v.way != p.code || p.code.isEmpty() || v.id in seen) continue
                 val i = (at downTo 0).firstOrNull { cep.codes[p.stops[it]] == v.near } ?: continue
                 // İlk durakta bekleyen araç henüz yola çıkmamış olabilir; onun için tarife gösterilir.
                 if (i < 1) continue

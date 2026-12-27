@@ -128,7 +128,7 @@ private fun RouteCard(r: Route, onClick: () -> Unit) {
         val first = r.legs.firstOrNull { it.isRide }
         Text(
             listOfNotNull(
-                first?.let { "${clock(it.from.time)} ${it.from.name} durağından" }, if (r.transfers == 0) "aktarmasız" else "${r.transfers} aktarma",
+                first?.let { "${clock(it.from.time)} ${stopFrom(it.from.name)}" }, if (r.transfers == 0) "aktarmasız" else "${r.transfers} aktarma",
                 "${distance(r.walkMeters.toDouble())} yürüme",
             ).joinToString(", "), Modifier.padding(top = 8.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall,
         )
@@ -228,7 +228,7 @@ fun shareText(r: Route, to: String?): String {
 @Composable
 private fun WalkBlock(l: Leg, first: Boolean, last: Boolean, s: UiState, stop: String?) {
     val dots = sr.muted
-    if (first) Text(s.from?.name ?: "Bulunduğun yer", Modifier.padding(start = 56.dp, end = 20.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall)
+    if (first) Text(spot(l.from.name, s.from?.name ?: "Bulunduğun yer"), Modifier.padding(start = 56.dp, end = 20.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall)
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = 48.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.width(24.dp).fillMaxHeight()) {
             drawLine(dots, Offset(size.width / 2, 6f), Offset(size.width / 2, size.height - 6f), 4.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())))
@@ -238,7 +238,7 @@ private fun WalkBlock(l: Leg, first: Boolean, last: Boolean, s: UiState, stop: S
                 l.meters < 40 && last -> "Hedefin hemen yanında"
                 l.meters < 40 && first -> "Zaten duraktasın"
                 l.meters < 40 -> "Aynı yerde aktarma, ${duration(l.seconds)}"
-                else -> (if (stop != null) "$stop durağına " else "") + "${duration(l.seconds)} yürü (${distance(l.meters.toDouble())})"
+                else -> (if (stop != null) "${stopTo(stop)} " else "") + "${duration(l.seconds)} yürü (${distance(l.meters.toDouble())})"
             },
             Modifier.padding(start = 12.dp),
             color = sr.muted,
@@ -246,7 +246,7 @@ private fun WalkBlock(l: Leg, first: Boolean, last: Boolean, s: UiState, stop: S
     }
     if (last) Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(R.drawable.ic_place, null, tint = sr.coral)
-        Text(s.to?.name ?: "Varış", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleSmall)
+        Text(spot(l.to.name, s.to?.name ?: "Varış"), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleSmall)
     }
 }
 

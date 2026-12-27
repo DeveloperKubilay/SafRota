@@ -140,4 +140,23 @@ class DataUpdaterTest {
         assertEquals(null, provinceOf("tcdd"))
         assertEquals("istanbul", provinceOf("istanbul"))
     }
+
+    @Test(expected = IOException::class)
+    fun `openWithRedirects http adresini reddeder`() {
+        openWithRedirects("http://example.com/map.pmtiles", 1_000, 1_000)
+    }
+
+    @Test fun `extractZipSafely 5000 ustu dosyayi kabul eder`() {
+        val target = temp.newFolder("cep_many")
+        val zip = temp.newFile("many.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            for (i in 0 until 5_005) {
+                z.putNextEntry(ZipEntry("yol/$i.z"))
+                z.write(byteArrayOf(1))
+                z.closeEntry()
+            }
+        }
+        extractZipSafely(zip, target)
+        assertEquals(5_005, File(target, "yol").listFiles()?.size)
+    }
 }

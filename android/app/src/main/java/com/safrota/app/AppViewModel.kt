@@ -105,6 +105,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState(reminded = Reminder.current(app), saved = store.read()))
     val state: StateFlow<UiState> = _state
     private var selection: Job? = null
+    private var loadedLineScreen: Screen.Line? = null
     private var riding: Job? = null
     private var cityJob: Job? = null
     private var nearbyJob: Job? = null
@@ -227,15 +228,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         enter(Screen.Home)
     }
 
-    private fun enter(s: Screen) {
+    private fun enter(s: Screen, force: Boolean = false) {
         if (s is Screen.Search && s.target == Target.ANY) return
         if (s !is Screen.Stop) _state.update { it.copy(stop = null, board = null) }
-        if (s !is Screen.Line) { riding?.cancel(); _state.update { it.copy(line = null, vehicles = null, times = null, timesFailed = false) } }
+        if (s !is Screen.Line) { riding?.cancel(); loadedLineScreen = null; _state.update { it.copy(line = null, vehicles = null, times = null, timesFailed = false) } }
         _state.update { it.copy(route = (s as? Screen.RouteView)?.route) }
         _state.update { it.copy(liveFailed = false, loading = false) }
         when (s) {
-            is Screen.Stop -> if (_state.value.stop?.id != s.id) loadStop(s.id)
-            is Screen.Line -> if (_state.value.line?.id != s.id) loadLine(s)
+            is Screen.Stop -> when {
+                force || _state.value.stop?.id != s.id -> loadStop(s.id, keepExisting = false)
+                selection?.isActive != true -> loadStop(s.id, keepExisting = _state.value.board != null)
+            }
+            is Screen.Line -> when {
+                force || loadedLineScreen != s || _state.value.line?.id != s.id -> loadLine(s, keepExisting = false)
+                selection?.isActive != true -> loadLine(s, keepExisting = true)
+            }
             Screen.Home -> {
                 // Yeni arama her zaman bulunduğun yerden ve şimdi başlar.
                 _state.update { it.copy(from = null, to = null, time = null, arriveBy = false, plan = null, planError = null) }
@@ -246,15 +253,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun reload() { selection?.cancel(); enter(_state.value.screen) }
+    fun reload() { selection?.cancel(); enter(_state.value.screen, force = true) }
 
     // ---- Durak ve hat ----
 
-    private fun loadStop(id: String) {
-        val place = _state.value.stops.firstOrNull { it.id == id }
-        _state.update { it.copy(loading = true, board = null, stop = place?.let { p -> StopInfo(p.id, p.name, p.lat, p.lon, p.code, p.mode) }) }
+    private fun loadStop(id: String, keepExisting: Boolean = false) {
+        if (!keepExisting) {
+            val place = _state.value.stops.firstOrNull { it.id == id }
+            _state.update { it.copy(loading = true, board = null, stop = place?.let { p -> StopInfo(p.id, p.name, p.lat, p.lon, p.code, p.mode) }) }
+        }
         selection = viewModelScope.launch {
-            launch { runCatching { api.stop(id) }.onSuccess { d -> _state.update { it.copy(stop = d) } } }
+            if (!keepExisting) launch { runCatching { api.stop(id) }.onSuccess { d -> _state.update { it.copy(stop = d) } } }
             poll(30_000) {
                 try {
                     val b = api.board(id) { early -> if (_state.value.board == null) _state.update { it.copy(board = early, stop = early.stop, boardAt = System.currentTimeMillis(), loading = false) } }
@@ -266,24 +275,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun loadLine(screen: Screen.Line) {
+    private fun loadLine(screen: Screen.Line, keepExisting: Boolean = false) {
         val id = screen.id
-        _state.update { it.copy(loading = true, line = null, vehicles = null, times = null, timesFailed = false, dir = 0, follow = null, approach = null, ride = null) }
+        loadedLineScreen = screen
+        val existingLine = if (keepExisting) _state.value.line?.takeIf { it.id == id } else null
+        if (existingLine == null) {
+            _state.update { it.copy(loading = true, line = null, vehicles = null, times = null, timesFailed = false, dir = 0, follow = null, approach = null, ride = null) }
+        }
         selection = viewModelScope.launch {
-            try {
-                val d = api.line(id)
-                fun has(i: Int) = screen.stop == null || d.dirs[i].stops.any { it.id == screen.stop }
-                val dir = d.dirs.indices.firstOrNull { d.dirs[it].head == screen.head && has(it) } ?: d.dirs.indices.firstOrNull { screen.stop != null && has(it) } ?: 0
-                _state.update { it.copy(line = d, dir = dir) }
-                if (screen.aboard) _state.update { it.copy(ride = RidePick(boarding(d, dir), true)) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _state.update { it.copy(trouble = "Hat verisi okunamadı.") }
+            if (existingLine == null) {
+                try {
+                    val d = api.line(id)
+                    fun has(i: Int) = screen.stop == null || d.dirs[i].stops.any { it.id == screen.stop }
+                    val dir = d.dirs.indices.firstOrNull { d.dirs[it].head == screen.head && has(it) } ?: d.dirs.indices.firstOrNull { screen.stop != null && has(it) } ?: 0
+                    _state.update { it.copy(line = d, dir = dir) }
+                    if (screen.aboard) _state.update { it.copy(ride = RidePick(boarding(d, dir), true)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _state.update { it.copy(trouble = "Hat verisi okunamadı.") }
+                }
+                _state.update { it.copy(loading = false) }
             }
-            _state.update { it.copy(loading = false) }
             val l = _state.value.line ?: return@launch
-            launch { loadTimes(l, _state.value.dir) }
+            if (existingLine == null || _state.value.times == null) launch { loadTimes(l, _state.value.dir) }
             if (l.live) poll(20_000) {
                 val v = api.vehicles(l).let { it.copy(vehicles = withDirections(l, it.vehicles, _state.value.vehicles?.vehicles.orEmpty())) }
                 _state.update { it.copy(vehicles = v, vehiclesAt = System.currentTimeMillis() - v.ageMs, liveFailed = false) }
@@ -441,12 +456,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!immediate) delay(350)
             val trimmed = query.trim()
             val near = _state.value.me?.takeIf { inCity(it) } ?: _state.value.city?.center?.let { LatLon(it[0], it[1]) } ?: LatLon(39.0, 35.0)
-            val roundedNear = LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0)
+            val remoteNear = LatLon(Math.round(near.lat * 100) / 100.0, Math.round(near.lon * 100) / 100.0)
             val bounds = _state.value.city?.bounds?.takeIf { it.size == 4 } ?: offline.provinceAt(near)?.bounds?.takeIf { it.size == 4 }
             val cityName = _state.value.city?.takeIf { it.id != "tcdd" }?.name ?: offline.provinceAt(near)?.name
             val cityId = _state.value.city?.id.orEmpty()
             val local = try {
-                api.searchLocal(cityId, trimmed, roundedNear)
+                api.searchLocal(cityId, trimmed, near)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -457,13 +472,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(found = local, finding = needOnline) }
             if (!needOnline) return@launch
             val remote = try {
-                api.searchOnline(trimmed, roundedNear, bounds, cityName, local)
+                api.searchOnline(trimmed, remoteNear, bounds, cityName, local)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(found = mergeSearchResults(trimmed, remote, local, roundedNear), finding = false) }
+            _state.update { it.copy(found = mergeSearchResults(trimmed, remote, local, near), finding = false) }
         }
     }
 
@@ -473,8 +488,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pickJob?.cancel()
         pickJob = viewModelScope.launch {
             delay(220)
+            val online = (_state.value.screen as? Screen.PickOnMap)?.target !in setOf(Target.HOME, Target.WORK)
             val label = try {
-                api.name(_state.value.city?.id.orEmpty(), lat, lon)
+                api.name(_state.value.city?.id.orEmpty(), lat, lon, online = online)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -492,12 +508,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Target.WORK -> "Seçtiğin iş konumu"
             else -> "Seçilen nokta"
         }
-        val p = Place(s.pickLabel.ifBlank { fallback }, c.lat, c.lon, "pin")
+        val resolvedLabel = s.pickLabel.takeUnless { s.pickBusy }.orEmpty()
+        val p = Place(resolvedLabel.ifBlank { fallback }, c.lat, c.lon, "pin")
         pick(target, p)
-        if (s.pickLabel.isBlank() && (target == Target.HOME || target == Target.WORK)) {
+        if (resolvedLabel.isBlank() && (target == Target.HOME || target == Target.WORK)) {
             val home = target == Target.HOME
             viewModelScope.launch {
-                val named = p.copy(name = runCatching { api.name(_state.value.city?.id.orEmpty(), c.lat, c.lon) }.getOrNull() ?: return@launch)
+                val named = p.copy(name = runCatching { api.name(_state.value.city?.id.orEmpty(), c.lat, c.lon, online = false) }.getOrNull() ?: return@launch)
                 save { if (home && it.home == p) it.copy(home = named) else if (!home && it.work == p) it.copy(work = named) else it }
             }
         }

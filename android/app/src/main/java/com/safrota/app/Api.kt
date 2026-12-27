@@ -50,8 +50,8 @@ fun api(context: Context): Api = Api.shared ?: synchronized(Api) {
     Api.shared ?: Api(
         open = { name ->
             val local = File(app.filesDir, "cep/$name")
-            if (local.isFile) runCatching { local.inputStream() }.getOrNull()
-            else runCatching { app.assets.open("cep/$name") }.getOrNull()
+            (if (local.isFile) runCatching { local.inputStream() }.getOrNull() else null)
+                ?: runCatching { app.assets.open("cep/$name") }.getOrNull()
         },
         geocode = { q, near, bounds, cityName -> geocodeAddress(app, q, near, bounds, cityName) },
         reverseGeocode = { lat, lon -> systemReverseGeocode(app, lat, lon) },
@@ -122,8 +122,12 @@ class Api(
     }
 
     /** İzmir'in canlı satırları; servis yanıt vermezse null. */
-    private suspend fun izmir(id: String): List<Izmir.Coming>? = if (!id.startsWith("izmir-otobus")) null else
-        try { izmir.coming(own(id) { it.stop(id) }.code.orEmpty()) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    private suspend fun izmir(id: String): List<Izmir.Coming>? {
+        if (!id.startsWith("izmir-otobus")) return null
+        val code = own(id) { it.stop(id) }.code.orEmpty()
+        if (code.isBlank()) return null
+        return try { izmir.coming(code) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
 
     /** [early]: tarife, canlı konum beklenirken hemen gösterilsin diye. [only]: yalnız bu hatların yeri sorulur. */
     suspend fun board(id: String, only: Set<String>? = null, early: (Board) -> Unit = {}): Board {
@@ -183,7 +187,7 @@ class Api(
 
     suspend fun searchOnline(q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null, local: List<Place> = emptyList()): List<Place> = withContext(Dispatchers.Default) {
         val expanded = expandAddressQueries(q, local)
-        val combined = coroutineScope {
+        val (expResults, rawResults) = coroutineScope {
             val expJobs = expanded.map { eq ->
                 async {
                     try { geocode(eq, near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
@@ -192,11 +196,9 @@ class Api(
             val rawJob = async {
                 try { geocode(q.trim(), near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
             }
-            val expResults = expJobs.awaitAll().flatten()
-            val rawResults = rawJob.await()
-            expResults + rawResults
+            expJobs.awaitAll().flatten() to rawJob.await()
         }
-        mergePlaces(combined, emptyList(), limit = 12)
+        mergePlaces(expResults, rawResults, limit = 12)
     }
 
     suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null): List<Place> = withContext(Dispatchers.Default) {
@@ -229,7 +231,7 @@ private val ADDR_BLV_PREFIX = Regex("\\bblv\\.?(?=\\s|$)", RegexOption.IGNORE_CA
 private val SLASH_HOUSE_NUM = Regex("(\\d+)\\s*/\\s*[A-Za-z0-9]+")
 private val INDOOR_NOISE = Regex("(?:\\b(?:kat|daire|ic\\s*kapi|iç\\s*kapı)\\s*:?\\s*-?\\d+[A-Za-z]?|\\b[kd]\\s*[:.]\\s*-?\\d+[A-Za-z]?|\\b\\d{1,2}\\.\\s*kat\\b|\\b[A-Za-z]\\s+blok\\b|\\bblok\\s*:?\\s*(?:\\d+[A-Za-z]?|[A-Za-z])\\b)", RegexOption.IGNORE_CASE)
 private val POSTAL_CODE = Regex("\\b\\d{5}\\b")
-private val ORDINAL_OR_STREET_NUM = Regex("(?:\\b\\d{1,4}\\.\\s*(?:levent|kordon|köprü|kopru|yıl|yil|sanayi|kısım|kisim|etap|sokak|sokagi|sokağı|sok\\.?|cadde|caddesi|cad\\.?|cd\\.?|bulvar|bulvari|bulvarı|blv\\.?)|\\b\\d{3,4}\\s+(?:sokak|sokagi|sokağı|sok\\.?|sk\\.?|cadde|caddesi|cad\\.?|cd\\.?)|\\b15\\s*temmuz\\b|\\b19\\s*may[ıi]s\\b|\\b29\\s*ekim\\b|\\b23\\s*nisan\\b|\\b30\\s*a[ğg]ustos\\b|\\b18\\s*mart\\b|\\b9\\s*eyl[üu]l\\b)", RegexOption.IGNORE_CASE)
+private val ORDINAL_OR_STREET_NUM = Regex("(?:\\b\\d{1,4}\\.\\s*(?:levent|kordon|köprü|kopru|yıl|yil|sanayi|kısım|kisim|etap|sokak|sokagi|sokağı|sok\\.?|sk\\.?|cadde|caddesi|cad\\.?|cd\\.?|bulvar|bulvari|bulvarı|blv\\.?)(?![A-Za-zÇĞİÖŞÜçğıöşü])|\\b\\d{3,4}\\s+(?:sokak|sokagi|sokağı|sok\\.?|sk\\.?|cadde|caddesi|cad\\.?|cd\\.?)(?![A-Za-zÇĞİÖŞÜçğıöşü])|\\b15\\s*temmuz\\b|\\b19\\s*may[ıi]s\\b|\\b29\\s*ekim\\b|\\b23\\s*nisan\\b|\\b30\\s*a[ğg]ustos\\b|\\b18\\s*mart\\b|\\b9\\s*eyl[üu]l\\b)", RegexOption.IGNORE_CASE)
 private val EXPLICIT_HOUSE_NUM = Regex("\\b(?:no\\.?|numara|kap[ıi]\\s*no\\.?)\\s*:?\\s*(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b", RegexOption.IGNORE_CASE)
 private val STANDALONE_HOUSE_NUM = Regex("\\b(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b")
 private val STREET_SUFFIX = Regex("\\b(?:caddesi|sokağı|sokagi|bulvarı|bulvari|yolu|meydanı|meydani|cad\\.?|sok\\.?)\\b", RegexOption.IGNORE_CASE)
@@ -276,7 +278,7 @@ internal fun expandAddressQueries(q: String, local: List<Place>): List<String> {
         part.split('-').joinToString("\\s*-\\s*") { Regex.escape(it) }
     }
     val withoutNum = EXPLICIT_HOUSE_NUM.replace(stripped, " ").let { s ->
-        if (s != stripped) s else s.replaceFirst(Regex("\\b$numPattern\\b"), " ")
+        if (s != stripped) s else Regex("\\b$numPattern\\b").findAll(s).lastOrNull()?.let { m -> s.removeRange(m.range) } ?: s
     }
     val reorderedBase = normalizeTurkishAddress(withoutNum)
     if (reorderedBase.count { it.isLetter() } < 3) return emptyList()
@@ -305,8 +307,6 @@ private fun stripSlashAndNo(q: String): String =
     ADDR_NO_PREFIX.replace(SLASH_HOUSE_NUM.replace(q, "$1"), "").replace(Regex("\\s+"), " ").trim()
 
 internal fun mergePlaces(primary: List<Place>, secondary: List<Place>, limit: Int = 15): List<Place> {
-    if (primary.isEmpty()) return secondary.take(limit)
-    if (secondary.isEmpty()) return primary.take(limit)
     val merged = ArrayList<Place>(limit)
     for (p in primary + secondary) {
         if (merged.none { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }) {
@@ -329,7 +329,6 @@ internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Plac
     for (p in remote) {
         val dupIdx = deduped.indexOfFirst { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }
         if (dupIdx < 0) deduped.add(p)
-        else if (looksLikeAddress(q) && "no:" in fold(p.name) && "no:" !in fold(deduped[dupIdx].name)) deduped[dupIdx] = p
         else if (p.area.length > deduped[dupIdx].area.length) {
             val prevIdx = localOrder[deduped[dupIdx]]
             deduped[dupIdx] = p

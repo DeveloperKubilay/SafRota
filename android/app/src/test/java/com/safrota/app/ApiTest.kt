@@ -157,17 +157,33 @@ class ApiTest {
         assertTrue(!looksLikeAddress("15 Temmuz"))
         assertEquals("25", extractHouseNumber("19 Mayıs Caddesi 25"))
         assertEquals("12", extractHouseNumber("2045. Sokak 12"))
+        assertEquals("12", extractHouseNumber("2045. Sk. 12"))
+        assertEquals(null, extractHouseNumber("15. Sk."))
+        assertEquals("2045", extractHouseNumber("2045. Skoda"))
+        assertEquals("12", extractHouseNumber("2045. Skoda 12"))
         assertTrue(withinSearchArea(41.0766, 28.2464, LatLon(40.9861, 29.0480), listOf(40.837, 28.186, 41.314, 29.595)))
         assertTrue(withinSearchArea(39.9208, 32.8541, LatLon(40.9861, 29.0480), null))
         assertTrue(!withinSearchArea(52.5200, 13.4050, LatLon(40.9861, 29.0480), null))
         val reordered = expandAddressQueries("no 15 tunalı hilmi cad", emptyList())
         assertEquals(1, reordered.size)
         assertTrue(reordered[0].equals("tunalı hilmi Caddesi No:15", ignoreCase = true))
+        val sameNumStreet = expandAddressQueries("15. Sokak 15", emptyList())
+        assertEquals(listOf("15. Sokak No:15"), sameNumStreet)
+        val dupPrimary = mergePlaces(
+            listOf(
+                Place("Bağdat Caddesi No:42", 40.9810, 29.0424, "place", "Kadıköy"),
+                Place("Bağdat Caddesi No:42", 40.9811, 29.0425, "place", "Kadıköy"),
+            ),
+            emptyList(),
+        )
+        assertEquals(1, dupPrimary.size)
         runBlocking {
             val levent = api().searchLocal("istanbul", "4. levent", kuyubasi)
             assertTrue(levent.any { "4. levent" in it.name.lowercase(TR) })
             val unknownPharmacy = api().searchLocal("istanbul", "qwxz eczanesi", kuyubasi)
             assertTrue(unknownPharmacy.isEmpty())
+            val unknownDutyPharmacy = api().searchLocal("istanbul", "nobetci qwxz eczanesi", kuyubasi)
+            assertTrue(unknownDutyPharmacy.isEmpty())
         }
     }
 
@@ -179,6 +195,48 @@ class ApiTest {
         val b = live.board(cep.ids[p.stops[8]])
         assertTrue(b.live == "ok" && b.rows.any { it.source == "live" && it.stopsAway == 3 && it.line == l.short })
         assertEquals("failed", api().board(cep.ids[p.stops[8]]).live)
+    }
+
+    @Test(expected = java.io.IOException::class)
+    fun `izmir dizi disi json yanitini hata olarak firlatir`() {
+        parseIzmirComing("""{"HataVarMi":true,"Mesaj":"Servis kapali"}""")
+    }
+
+    @Test(expected = java.io.IOException::class)
+    fun `izmir arac listesi eksikse hata firlatir`() {
+        parseIzmirVehicles("""{"HataVarMi":true,"Mesaj":"Servis kapali"}""")
+    }
+
+    @Test fun `iett cevrimdisi hatada kilitlenmez`() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val offline = java.util.concurrent.atomic.AtomicBoolean(true)
+        val iett = Iett(now = { 1_000_000L }, post = {
+            calls.incrementAndGet()
+            if (offline.get()) throw java.net.UnknownHostException("offline")
+            """<GetHatOtoKonum_jsonResult>[]</GetHatOtoKonum_jsonResult>"""
+        })
+        assertTrue(iett.buses(listOf("19F", "16F", "14M", "15F")).isEmpty())
+        assertEquals(4, calls.get())
+        offline.set(false)
+        val after = iett.buses(listOf("19F"))
+        assertEquals(5, calls.get())
+        assertTrue(after.containsKey("19F"))
+    }
+
+    @Test fun `istanbul son durakta gelen otobus kalkis olarak gosterilmez`() {
+        val cep = Cep(open("istanbul.cep")!!)
+        val p = cep.patterns.firstOrNull { pat ->
+            val l = cep.lines[pat.line]
+            l.mode == "bus" && pat.code.isNotEmpty() && pat.stops.size >= 4 &&
+                cep.codes[pat.stops[pat.stops.size - 2]].isNotEmpty() &&
+                cep.calls[pat.stops.last()].toList().chunked(2).all { cep.patterns[it[0]].let { other -> other.line != pat.line || other.code != pat.code || it[1] == other.stops.lastIndex } }
+        } ?: return
+        val line = cep.lines[p.line]
+        val endStopId = cep.ids[p.stops.last()]
+        val prevCode = cep.codes[p.stops[p.stops.size - 2]]
+        val local = Local(cep) { clock }
+        val board = local.board(endStopId, buses = mapOf(line.short to listOf(Vehicle("v1", cep.lat[p.stops.last()], cep.lon[p.stops.last()], way = p.code, near = prevCode, ageMs = 5_000L))))!!
+        assertTrue(board.rows.none { it.source == "live" && it.lineId == line.id })
     }
 
     @Test fun `duyurular`() {

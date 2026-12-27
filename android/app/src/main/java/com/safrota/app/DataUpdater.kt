@@ -52,6 +52,39 @@ internal fun isUnmeteredWifi(context: Context): Boolean {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
+internal fun openWithRedirects(startUrl: String, connectMs: Int, readMs: Int): HttpURLConnection {
+    var current = startUrl
+    repeat(6) {
+        if (!current.startsWith("https://", ignoreCase = true)) {
+            throw IOException("Güvensiz bağlantı engellendi.")
+        }
+        val c = (URL(current).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectMs
+            readTimeout = readMs
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "SafRota/${BuildConfig.VERSION_NAME}")
+        }
+        val code = try {
+            c.responseCode
+        } catch (e: Throwable) {
+            c.disconnect()
+            throw e
+        }
+        if (code in setOf(301, 302, 303, 307, 308)) {
+            val next = try {
+                c.getHeaderField("Location")
+            } finally {
+                c.disconnect()
+            }
+            if (next.isNullOrBlank()) throw IOException("Yönlendirme adresi boş.")
+            current = URL(URL(current), next).toString()
+        } else {
+            return c
+        }
+    }
+    throw IOException("Çok fazla yönlendirme.")
+}
+
 /** Zip içeriğini önce geçici klasöre çıkarır, tüm dosyalar doğrulanınca atomik olarak hedefe taşır. */
 internal fun extractZipSafely(zipFile: File, targetDir: File) {
     targetDir.mkdirs()
@@ -59,15 +92,16 @@ internal fun extractZipSafely(zipFile: File, targetDir: File) {
     stage.mkdirs()
     val canonicalStage = stage.canonicalPath + File.separator
     val stagedFiles = ArrayList<Pair<String, File>>()
+    var entryCount = 0
     var totalBytes = 0L
-    val maxEntries = 5_000
+    val maxEntries = 50_000
     val maxBytes = 500L * 1024 * 1024
     try {
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                if (++entryCount > maxEntries) throw IOException("Arşiv çok fazla dosya içeriyor.")
                 if (!entry.isDirectory) {
-                    if (stagedFiles.size >= maxEntries) throw IOException("Arşiv çok fazla dosya içeriyor.")
                     val out = File(stage, entry.name)
                     if (!out.canonicalPath.startsWith(canonicalStage)) {
                         throw IOException("Geçersiz arşiv yolu: ${entry.name}")
@@ -178,11 +212,7 @@ class DataUpdater(private val context: Context) {
             }
             _state.value = DataUpdateState.Checking
             val manifestText = try {
-                val c = (URL("$DATA_BASE_URL/manifest.json").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5_000
-                    readTimeout = 10_000
-                    instanceFollowRedirects = true
-                }
+                val c = openWithRedirects("$DATA_BASE_URL/manifest.json", 5_000, 10_000)
                 try {
                     when (c.responseCode) {
                         404 -> {
@@ -197,6 +227,7 @@ class DataUpdater(private val context: Context) {
                     c.disconnect()
                 }
             } catch (e: CancellationException) {
+                _state.value = DataUpdateState.Idle
                 throw e
             } catch (_: Exception) {
                 _state.value = if (force) DataUpdateState.Failed("Güncelleme sunucusuna ulaşılamadı.") else DataUpdateState.Idle
@@ -224,14 +255,11 @@ class DataUpdater(private val context: Context) {
                 if (info.file.isBlank() || info.v <= prefs.getLong("v_$pack", BUNDLED_DATA_VERSION)) continue
                 _state.value = DataUpdateState.Downloading
                 val tmpZip = File(context.cacheDir, "ota_$pack.zip.tmp")
-                val packUrl = if (info.file.startsWith("https://")) info.file else "$DATA_BASE_URL/${info.file}"
+                val packUrl = if (info.file.startsWith("https://", ignoreCase = true)) info.file else "$DATA_BASE_URL/${info.file}"
                 try {
+                    if (info.sha256.isBlank()) throw IOException("Doğrulama kodu eksik.")
                     val digest = MessageDigest.getInstance("SHA-256")
-                    val c = (URL(packUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 60_000
-                        instanceFollowRedirects = true
-                    }
+                    val c = openWithRedirects(packUrl, 8_000, 60_000)
                     try {
                         if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
                         c.inputStream.buffered().use { input ->
@@ -249,7 +277,6 @@ class DataUpdater(private val context: Context) {
                     } finally {
                         c.disconnect()
                     }
-                    if (info.sha256.isBlank()) throw IOException("Doğrulama kodu eksik.")
                     val actual = digest.digest().toHex()
                     if (!actual.equals(info.sha256.trim(), ignoreCase = true)) {
                         throw IOException("Doğrulama başarısız")
@@ -258,6 +285,7 @@ class DataUpdater(private val context: Context) {
                     prefs.edit().putLong("v_$pack", info.v).apply()
                     updated++
                 } catch (e: CancellationException) {
+                    _state.value = DataUpdateState.Idle
                     throw e
                 } catch (_: Exception) {
                     hadFailure = true

@@ -3,8 +3,29 @@ package com.safrota.app
 import kotlin.math.max
 
 internal fun stopPlain(name: String): String {
-    val f = fold(name).trim()
-    return if (f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("iskelesi") || f.endsWith("terminali") || f.endsWith("otogari")) name else "$name durağı"
+    val trimmed = name.trim()
+    val f = fold(trimmed)
+    return if (f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("iskelesi") || f.endsWith("terminali") || f.endsWith("otogari")) trimmed else "$trimmed durağı"
+}
+
+internal fun stopFrom(name: String): String {
+    val trimmed = name.trim()
+    val f = fold(trimmed)
+    return when {
+        f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("otogari") -> "${trimmed}ndan"
+        f.endsWith("iskelesi") || f.endsWith("terminali") -> "${trimmed}nden"
+        else -> "$trimmed durağından"
+    }
+}
+
+internal fun stopTo(name: String): String {
+    val trimmed = name.trim()
+    val f = fold(trimmed)
+    return when {
+        f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("otogari") -> "${trimmed}na"
+        f.endsWith("iskelesi") || f.endsWith("terminali") -> "${trimmed}ne"
+        else -> "$trimmed durağına"
+    }
 }
 
 /** Kullanıcıya bir kez söylenecek uyarı. */
@@ -146,8 +167,8 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
             val missed = "${state.leg}/in" !in said
             val stop = leg.to.name
             val ended = advance()
-            // Son durakta "Hedefinize ulaştınız" uyarısı hemen üstüne yazılıp bunu susturmasın.
-            return if (missed) listOf(Alert("Durağı geçmiş olabilirsiniz", "$stop durağından uzaklaştınız. İnmediyseniz ilk durakta inin.", true)) else ended
+            // Son durakta "Hedefine ulaştın" uyarısı hemen üstüne yazılıp bunu susturmasın.
+            return if (missed) listOf(Alert("Durağı geçmiş olabilirsin", "${stopFrom(stop)} uzaklaştın. İnmediysen ilk durakta in.", true)) else ended
         }
         outside = 0
         if (assumed) {
@@ -297,12 +318,12 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
         val est = if (estimated) ", tahmini" else ""
         when {
             left == 0 -> {
-                say("in", Alert("Bu durakta inin", "${stopPlain(stop)}$est.", true), out)
+                say("in", Alert("Bu durakta in", "${stopPlain(stop)}$est.", true), out)
                 // Yalnız tahminle yolculuk bitirilmez; konum ya da süre doğrulayınca geçilir.
                 if (!estimated) out += advance().takeIf { ride !== rides.last() }.orEmpty()
             }
-            left == 1 -> say("1", Alert("Sıradaki durakta inin", "$stop$est.", true), out)
-            left == 2 && ride.stops.size > 3 -> say("2", Alert("2 durak kaldı", "İneceğiniz durak: $stop$est.", false), out)
+            left == 1 -> say("1", Alert("Sıradaki durakta in", "$stop$est.", true), out)
+            left == 2 && ride.stops.size > 3 -> say("2", Alert("2 durak kaldı", "İneceğin durak: $stop$est.", false), out)
         }
         return out
     }
@@ -321,7 +342,7 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
         if (next >= legs.size) {
             state = state.copy(done = true, riding = false)
             val dest = legs.last().to.name.takeIf { it != "START" && it != "END" && it.isNotBlank() }
-            return listOf(Alert("Hedefinize ulaştınız", dest ?: "Yolculuk tamamlandı.", false))
+            return listOf(Alert("Hedefine ulaştın", dest ?: "Yolculuk tamamlandı.", false))
         }
         state = JourneyState(leg = next)
         return emptyList()

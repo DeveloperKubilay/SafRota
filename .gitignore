@@ -14,5 +14,7 @@ local.properties
 .cxx/
 captures/
 scratch/
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db

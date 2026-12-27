@@ -343,6 +343,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         val focus = s.route != null || s.line != null
         val st = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
         fun basePois(vis: String) {
+            if (!st.isFullyLoaded) return
             for (id in listOf("poi_r1", "poi_r7", "poi_r20")) st.getLayer(id)?.setProperties(visibility(vis))
         }
         st.getLayer(SHOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
@@ -352,6 +353,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         }
         delay(250) // harita hızlı kaydırılırken her kare sorulmasın
         val all = squares.flatMap { (y, x) -> shops(y, x) }
+        if (!st.isFullyLoaded) return@LaunchedEffect
         if (all.isEmpty()) {
             basePois("visible")
             return@LaunchedEffect

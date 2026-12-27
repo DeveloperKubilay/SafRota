@@ -168,7 +168,7 @@ private fun App(vm: AppViewModel = viewModel()) {
     val covered = s.screen is Screen.Search || s.screen in setOf(Screen.Plan, Screen.Cities, Screen.Settings, Screen.Notices)
     val mapDark = when (s.saved.mapLook) { "light" -> false; "dark", "satellite" -> true; else -> sr.dark }
     val statusDark = if (covered) sr.dark else mapDark
-    SideEffect {
+    LaunchedEffect(statusDark) {
         (context as? ComponentActivity)?.enableEdgeToEdge(
             statusBarStyle = if (statusDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
             else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -285,30 +285,35 @@ private fun App(vm: AppViewModel = viewModel()) {
                 }
             }
             Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (s.screen != Screen.Home) RoundButton(R.drawable.ic_arrow_back, "Geri") { vm.back() }
-                else Surface({ vm.push(Screen.Cities) }, Modifier.weight(1f, fill = false), shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
-                    Row(Modifier.heightIn(min = 48.dp).padding(start = 18.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.city?.name ?: "Şehir seç", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Glyph(R.drawable.ic_expand_more, "Şehri değiştir", Modifier.padding(start = 2.dp))
-                    }
-                }
                 val pickScreen = s.screen as? Screen.PickOnMap
-                if (pickScreen != null) {
-                    val label = when (pickScreen.target) {
-                        Target.HOME -> "Evini haritada seç"
-                        Target.WORK -> "İşini haritada seç"
-                        Target.FROM -> "Başlangıcı seç"
-                        Target.TO -> "Varışı seç"
-                        Target.ANY -> "Haritadan seç"
+                if (s.screen == Screen.Home) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        Surface({ vm.push(Screen.Cities) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(start = 18.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(s.city?.name ?: "Şehir seç", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                Glyph(R.drawable.ic_expand_more, "Şehri değiştir", Modifier.padding(start = 2.dp))
+                            }
+                        }
                     }
-                    Surface(shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
-                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, style = MaterialTheme.typography.titleMedium)
+                } else {
+                    RoundButton(R.drawable.ic_arrow_back, "Geri") { vm.back() }
+                    if (pickScreen != null) {
+                        val label = when (pickScreen.target) {
+                            Target.HOME -> "Evini haritada seç"
+                            Target.WORK -> "İşini haritada seç"
+                            Target.FROM -> "Başlangıcı seç"
+                            Target.TO -> "Varışı seç"
+                            Target.ANY -> "Haritadan seç"
+                        }
+                        Surface(shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, style = MaterialTheme.typography.titleMedium)
+                            }
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                } else {
-                    Spacer(Modifier.weight(1f))
+                }
+                if (pickScreen == null) {
                     if (journey != null) {
                         val activeVoice = s.saved.voice && headphonesConnected
                         RoundButton(

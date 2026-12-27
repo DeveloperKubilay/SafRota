@@ -79,7 +79,8 @@ class Places(private val open: (String) -> InputStream?) {
         if (pool.size >= 2) {
             for (drop in pool.indices.sortedBy { pool[it].length }) {
                 val subset = pool.filterIndexed { i, _ -> i != drop }
-                if (subset.size == 1 && subset[0].removeSuffix("ler").removeSuffix("lar") in KINDS) continue
+                val core = subset.filter { it !in setOf("en", "yakin", "nobetci") }
+                if (core.size == 1 && core[0].removeSuffix("ler").removeSuffix("lar") in KINDS) continue
                 if (subset.any { it.length >= 2 }) {
                     val found = searchWords(subset, here, stops)
                     if (found.isNotEmpty()) return found

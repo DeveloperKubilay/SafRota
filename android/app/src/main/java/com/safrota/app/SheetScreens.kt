@@ -327,7 +327,7 @@ private fun ApproachCard(s: UiState, vm: AppViewModel) {
                 else -> "${a.stopsAway} durak uzakta, yaklaşık ${a.minutes} dk"
             }, style = MaterialTheme.typography.titleLarge,
         )
-        if (a != null) Text(a.stop.name + (a.walk?.let { " durağı, sana ${distance(it)}" } ?: " durağı"), color = sr.muted)
+        if (a != null) Text(stopPlain(a.stop.name) + (a.walk?.let { ", sana ${distance(it)}" } ?: ""), color = sr.muted)
         val age = a?.let { (it.vehicle.ageMs - (s.vehicles?.ageMs ?: 0) + System.currentTimeMillis() - s.vehiclesAt) / 1000 }
         if (a != null) Text(listOfNotNull(a.nextMinutes?.let { "Bir sonraki yaklaşık $it dk sonra" }, age?.let { "konum ${if (it < 90) "$it sn" else "${it / 60} dk"} önce" }).joinToString(", ").replaceFirstChar { it.uppercase(TR) }, color = sr.muted, style = MaterialTheme.typography.bodySmall)
         Choice(if (following) "İzlemeyi bırak" else "Otobüsü haritada izle", !following, Modifier.padding(top = 12.dp).fillMaxWidth(), if (following) null else R.drawable.ic_directions_bus) { vm.follow(if (following) null else a!!.vehicle.id) }
@@ -345,7 +345,7 @@ private fun TimesBlock(l: LineDetail, t: Times?, offline: Boolean, ended: String
     // Gece yarısından sonraki seferler listenin sonundadır.
     val key = { x: String -> if (x < "03:00") "9$x" else x }
     val next = t.times.filter { key(it) >= key(now) }
-    SectionTitle((if (t.from.isBlank()) "İlk duraktan kalkış" else "${t.from} durağından geçiş") + if (l.approx) " (yaklaşık)" else "")
+    SectionTitle((if (t.from.isBlank()) "İlk duraktan kalkış" else "${stopFrom(t.from)} geçiş") + if (l.approx) " (yaklaşık)" else "")
     // Geçen seferler sona alınır; sıradaki hep başta.
     val shown = if (all) next + (t.times - next.toSet()) else next.take(8)
     if (next.size > 1) Text("Bugünkü son sefer ${next.last()}", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)

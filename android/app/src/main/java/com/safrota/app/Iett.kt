@@ -49,7 +49,14 @@ class Iett(private val now: () -> Long = System::currentTimeMillis, private val 
                 going.remove(line)
                 got.onSuccess { seen[line] = Seen(now(), it); refusals = 0 }
                     // Servis kapalıysa üst üste sorulmaz: 30 sn, 1, 2, 4... en çok 10 dakika.
-                    .onFailure { closedUntil = now() + minOf(600_000L, 30_000L shl minOf(refusals++, 5)) }
+                    // Yerel bağlantı yokluğunda kota/kilit cezası uygulanmaz; aynı anda gelen hatalar tek sayılır.
+                    .onFailure { err ->
+                        if (err is java.net.UnknownHostException || err is java.net.NoRouteToHostException) {
+                            sent.remove(t)
+                        } else if (now() >= closedUntil) {
+                            closedUntil = now() + minOf(600_000L, 30_000L shl minOf(refusals++, 5))
+                        }
+                    }
             }
             Unit
         }.also { going[line] = it; it.start() } // önce kaydedilir: yanıt anında gelirse kayıt sonsuza dek kalmasın

@@ -246,7 +246,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 val qFold = fold(provinceQuery.trim())
                 val others = vm.offline.provinces.filter { p ->
                     if (qFold.isEmpty()) p.id !in pinnedIds
-                    else qFold in fold(p.name) || qFold in p.id || qFold == p.plate.toString()
+                    else qFold in fold(p.name) || qFold in p.id || qFold.toIntOrNull() == p.plate
                 }
                 if (others.isEmpty()) item { Note("Eşleşen il bulunamadı.") }
                 else items(others, key = { "all_${it.id}" }) { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.cancelOffline(p.id) }, { vm.deleteOffline(p.id) }) }
@@ -279,7 +279,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 }
             }
             item { SectionTitle("Gizlilik") }
-            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda saklanır. Rota hesabı tamamen telefonunda yapılır, SafRota'nın sunucusu yoktur. \"Bulunduğun yer\" ile Ev/İş adresi çözümlenirken GPS koordinatın ağa gönderilmez. İnternet bağlıyken yazdığın yer/adres aramaları ve haritada seçtiğin noktanın adı yaklaşık bölge bilgisiyle cihazın adres çözücüsüne (Android Geocoder) ve OpenStreetMap (Photon) servisine sorulur; canlı otobüs ve duyurular belediyeden alınır, belediyeye konumun değil baktığın hat ya da durak gider.") }
+            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda saklanır. Rota hesabı tamamen telefonunda yapılır, SafRota'nın sunucusu yoktur. Ev/İş konumların \"Bulunduğun yer\" veya \"Haritadan seç\" ile eklenirken koordinatın ağa gönderilmez. İnternet bağlıyken yazdığın yer/adres aramaları yaklaşık bölge bilgisiyle (~1 km) cihazın adres çözücüsüne (Android Geocoder) ve OpenStreetMap (Photon) servisine; diğer noktaları haritadan seçerken işaretlediğin noktanın adı ise o noktanın koordinatıyla adres çözücüye sorulur. Canlı otobüs ve duyurular belediyeden alınır, belediyeye konumun değil baktığın hat ya da durak gider.") }
             item { TextButton({ if (sure) { vm.clearPlaces(); sure = false } else sure = true }, Modifier.padding(start = 8.dp)) { Text(if (sure) "Emin misin? Silmek için bir daha dokun" else "Ev, iş, son aramalar ve sık gidilenleri sil", style = MaterialTheme.typography.labelLarge, color = sr.coral) } }
             item { SectionTitle("Sorun bildir") }
             item { Note("Yanlış saat, kaçan uyarı ya da çökme gördüysen yaz. Mesaja uygulama sürümü, telefon modeli, seçili şehir ve varsa son çökmenin kaydı eklenir; konumun ve adreslerin eklenmez. Kime göndereceğini sen seçersin.") }
@@ -288,7 +288,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("SafRota ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
-                    Text("Harita: © OpenStreetMap katkıcıları (ODbL 1.0), © OpenMapTiles, OpenFreeMap, Planetiler / PMTiles", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Harita: © OpenStreetMap katkıcıları (ODbL 1.0), © OpenMapTiles, OpenFreeMap, MapLibre Native, Planetiler / PMTiles", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Adres arama: Android Geocoder, Photon (Komoot / OpenStreetMap)", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Uydu: Esri World Imagery (Powered by Esri, Maxar, Earthstar Geographics).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Dükkân ve kurumlar: Overture Maps Foundation (CDLA-Permissive-2.0). Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)

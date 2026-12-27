@@ -20,17 +20,21 @@ class Izmir(private val now: () -> Long = System::currentTimeMillis, private val
     class Coming(val line: String, val stopsAway: Int)
     private val seen = HashMap<String, Pair<Long, String>>()
 
-    /** Aynı soru 15 saniyede bir gider. */
-    private suspend fun ask(what: String, code: String): Pair<Long, String> = withContext(Dispatchers.IO) {
+    /** Aynı soru 15 saniyede bir gider; bozuk yanıt önbelleğe alınmaz. */
+    private suspend fun <T> ask(what: String, code: String, parse: (String) -> T): Pair<Long, T> = withContext(Dispatchers.IO) {
         val path = "$what/${URLEncoder.encode(code, "UTF-8")}"
-        synchronized(seen) { seen[path] }?.takeIf { now() - it.first in 0 until 15_000 } ?: run {
-            val body = get(path)
-            (now() to body).also { synchronized(seen) { if (seen.size > 40) seen.clear(); seen[path] = it } }
+        synchronized(seen) { seen[path] }?.takeIf { now() - it.first in 0 until 15_000 }?.let { (at, cached) ->
+            return@withContext at to parse(cached)
         }
+        val body = get(path)
+        val parsed = parse(body)
+        val at = now()
+        synchronized(seen) { if (seen.size > 40) seen.clear(); seen[path] = at to body }
+        at to parsed
     }
 
-    suspend fun vehicles(line: String): Vehicles = ask("hatotobuskonumlari", line).let { (at, text) -> Vehicles(true, parseIzmirVehicles(text), now() - at) }
-    suspend fun coming(stop: String): List<Coming> = parseIzmirComing(ask("duragayaklasanotobusler", stop).second)
+    suspend fun vehicles(line: String): Vehicles = ask("hatotobuskonumlari", line, ::parseIzmirVehicles).let { (at, list) -> Vehicles(true, list, now() - at) }
+    suspend fun coming(stop: String): List<Coming> = ask("duragayaklasanotobusler", stop, ::parseIzmirComing).second
 
     companion object { val shared by lazy { Izmir() } }
 }
@@ -39,13 +43,20 @@ private fun JsonObject.text(k: String) = this[k]?.jsonPrimitive?.contentOrNull.o
 private fun JsonObject.number(k: String) = text(k).replace(',', '.').toDoubleOrNull()
 
 /** Servis alan adlarını ters kullanıyor: KoorX enlem, KoorY boylam. */
-fun parseIzmirVehicles(text: String): List<Vehicle> = Json.parseToJsonElement(text).jsonObject["HatOtobusKonumlari"]?.let { it as? JsonArray }.orEmpty().mapNotNull {
-    val o = it.jsonObject; val lat = o.number("KoorX"); val lon = o.number("KoorY")
-    if (lat == null || lon == null || lat !in 37.5..39.6 || lon !in 26.0..28.7) null else Vehicle(o.text("OtobusId"), lat, lon)
+fun parseIzmirVehicles(text: String): List<Vehicle> {
+    val arr = Json.parseToJsonElement(text).jsonObject["HatOtobusKonumlari"] as? JsonArray
+        ?: throw java.io.IOException("İzmir servisi geçersiz yanıt verdi")
+    return arr.mapNotNull {
+        val o = it.jsonObject; val lat = o.number("KoorX"); val lon = o.number("KoorY")
+        if (lat == null || lon == null || lat !in 37.5..39.6 || lon !in 26.0..28.7) null else Vehicle(o.text("OtobusId"), lat, lon)
+    }
 }
-fun parseIzmirComing(text: String): List<Izmir.Coming> = (Json.parseToJsonElement(text) as? JsonArray)?.jsonArray.orEmpty().mapNotNull {
-    val o = it.jsonObject; val n = o.number("KalanDurakSayisi")?.toInt()
-    if (n == null || n < 0 || o.text("HatNumarasi").isEmpty()) null else Izmir.Coming(o.text("HatNumarasi"), n)
+fun parseIzmirComing(text: String): List<Izmir.Coming> {
+    val arr = Json.parseToJsonElement(text) as? JsonArray ?: throw java.io.IOException("İzmir servisi geçersiz yanıt verdi")
+    return arr.jsonArray.mapNotNull {
+        val o = it.jsonObject; val n = o.number("KalanDurakSayisi")?.toInt()
+        if (n == null || n < 0 || o.text("HatNumarasi").isEmpty()) null else Izmir.Coming(o.text("HatNumarasi"), n)
+    }
 }
 
 internal fun getText(url: String): String {
