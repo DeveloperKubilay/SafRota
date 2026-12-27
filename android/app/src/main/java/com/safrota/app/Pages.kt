@@ -55,11 +55,38 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
     val q = field.text
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    var pendingAutoPick by remember { mutableStateOf(false) }
     val local by produceState(SearchResult(), q, s.stops, s.lines) { value = vm.search(q) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(q) { vm.find(q) }
     // Rota seçerken durak bir yerdir; genel aramada durağın sayfası açılır.
     fun stop(p: StopPlace) = if (target == Target.ANY) vm.push(Screen.Stop(p.id)) else vm.pick(target, Place(p.name, p.lat, p.lon, "stop", "Durak"))
+    // "Nereye?" kutusuna hat yazan da hattını bulsun.
+    val nearby = NEARBY.any { it.equals(q.trim(), true) }
+    // "kadikoy" yazan yeri arıyordur, "19F" yazan hattı.
+    val lineFirst = q.any { it.isDigit() } || local.lines.any { fold(it.short) == fold(q.trim()) }
+    // Seçili şehrin durakları zaten yukarıda; aramadan gelen aynı istasyon ikinci kez yazılmaz.
+    val known = if (nearby) emptySet() else local.stops.mapTo(HashSet()) { it.key }
+    val displayedPlaces = s.found
+        .filterNot { it.kind == "stop" && fold(it.name) in known }
+        .let { f -> if (nearby && s.me != null) f.sortedBy { meters(s.me.lat, s.me.lon, it.lat, it.lon) } else f }
+    fun pickFirst(): Boolean {
+        if (q.trim().isEmpty()) return false
+        val canLine = !nearby && (target == Target.ANY || target == Target.TO)
+        return when {
+            lineFirst && canLine && local.lines.isNotEmpty() -> { vm.push(Screen.Line(local.lines.first().id)); true }
+            !nearby && local.stops.isNotEmpty() -> { stop(local.stops.first()); true }
+            displayedPlaces.isNotEmpty() -> { vm.pick(target, displayedPlaces.first()); true }
+            !lineFirst && canLine && local.lines.isNotEmpty() -> { vm.push(Screen.Line(local.lines.first().id)); true }
+            else -> false
+        }
+    }
+    LaunchedEffect(pendingAutoPick, s.query, s.finding, local, s.found) {
+        if (pendingAutoPick && s.query == q && !s.finding) {
+            pendingAutoPick = false
+            pickFirst()
+        }
+    }
 
     Column(Modifier.page().statusBarsPadding().imePadding()) {
         Row(Modifier.padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -72,7 +99,7 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
                     )
                     BasicTextField(
                         field,
-                        { field = it },
+                        { field = it; pendingAutoPick = false },
                         Modifier.fillMaxWidth().focusRequester(focus),
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = sr.ink),
                         singleLine = true,
@@ -80,11 +107,17 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
                             focusManager.clearFocus()
-                            vm.find(q, immediate = true)
+                            if (q.trim().isNotEmpty()) {
+                                if (s.query == q && !s.finding) pickFirst()
+                                else {
+                                    pendingAutoPick = true
+                                    vm.find(q, immediate = true)
+                                }
+                            }
                         }),
                     )
                 }
-                if (q.isNotEmpty()) IconButton({ field = TextFieldValue() }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
+                if (q.isNotEmpty()) IconButton({ field = TextFieldValue(); pendingAutoPick = false }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
             }
         }
         LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
@@ -112,10 +145,6 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
             if (s.finding && (local.lines.isNotEmpty() || local.stops.isNotEmpty() || s.found.isNotEmpty())) {
                 item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), color = sr.cobalt, trackColor = sr.sunken) }
             }
-            // "Nereye?" kutusuna hat yazan da hattını bulsun.
-            val nearby = NEARBY.any { it.equals(q.trim(), true) }
-            // "kadikoy" yazan yeri arıyordur, "19F" yazan hattı.
-            val lineFirst = q.any { it.isDigit() } || local.lines.any { fold(it.short) == fold(q.trim()) }
             fun lineRows() { if (!nearby && (target == Target.ANY || target == Target.TO)) items(local.lines, key = { it.id }) { l ->
                 Row(Modifier.fillMaxWidth().clickable { vm.push(Screen.Line(l.id)) }.heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     LinePlate(l.short, l.mode, l.color, lineId = l.id)
@@ -124,9 +153,7 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
             } }
             if (lineFirst) lineRows()
             if (!nearby) items(local.stops, key = { it.id }) { p -> PlaceRow(modeIcon(p.mode), p.name, listOf(if (p.mode == "bus") "Durak" else "${modeName(p.mode)} durağı", p.code).filter { it.isNotBlank() }.joinToString(" ")) { stop(p) } }
-            // Seçili şehrin durakları zaten yukarıda; aramadan gelen aynı istasyon ikinci kez yazılmaz.
-            val known = if (nearby) emptySet() else local.stops.mapTo(HashSet()) { it.key }
-            items(s.found.filterNot { it.kind == "stop" && fold(it.name) in known }.let { f -> if (nearby && s.me != null) f.sortedBy { meters(s.me.lat, s.me.lon, it.lat, it.lon) } else f }) { p -> PlaceRow(if (p.kind == "stop") modeIcon(p.mode.ifBlank { "bus" }) else R.drawable.ic_place, p.name, listOfNotNull(p.area.ifBlank { null }, s.me?.let { m -> meters(m.lat, m.lon, p.lat, p.lon) }?.takeIf { it < 60_000 }?.let(::distance)).joinToString(", ")) { vm.pick(target, p) } }
+            items(displayedPlaces) { p -> PlaceRow(if (p.kind == "stop") modeIcon(p.mode.ifBlank { "bus" }) else R.drawable.ic_place, p.name, listOfNotNull(p.area.ifBlank { null }, s.me?.let { m -> meters(m.lat, m.lon, p.lat, p.lon) }?.takeIf { it < 60_000 }?.let(::distance)).joinToString(", ")) { vm.pick(target, p) } }
             if (!lineFirst) lineRows()
             if (local.lines.isEmpty() && local.stops.isEmpty() && s.found.isEmpty()) item {
                 if (s.finding) Busy()
@@ -270,12 +297,12 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             }
             item { SectionTitle("İnme uyarısı") }
             item {
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Switch) { vm.setVoice(!s.saved.voice) }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Switch) { vm.setVoiceHeadphonesOnly(!s.saved.voiceHeadphonesOnly) }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Sesli yönlendirme", style = MaterialTheme.typography.titleSmall)
-                        Text("Varsayılan olarak kulaklıkta çalışır; yolculuk sırasında üstten hoparlör için de açabilirsin.", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Sadece kulaklıkta sesli söyle", style = MaterialTheme.typography.titleSmall)
+                        Text("Açıkken yalnız kulaklıkta konuşur; kapatırsan telefon hoparlöründen de söyler.", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(s.saved.voice, null)
+                    Switch(s.saved.voiceHeadphonesOnly, null)
                 }
             }
             item { SectionTitle("Gizlilik") }

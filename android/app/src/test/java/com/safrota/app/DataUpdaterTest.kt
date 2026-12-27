@@ -83,8 +83,13 @@ class DataUpdaterTest {
 
     @Test fun `saved mapLook varsayilani auto ve serilestirilebilir`() {
         assertEquals("auto", Saved().mapLook)
-        val encoded = AppJson.encodeToString(Saved.serializer(), Saved(mapLook = "satellite"))
-        assertEquals("satellite", AppJson.decodeFromString<Saved>(encoded).mapLook)
+        assertTrue(Saved().voice)
+        assertTrue(Saved().voiceHeadphonesOnly)
+        val encoded = AppJson.encodeToString(Saved.serializer(), Saved(voice = false, voiceHeadphonesOnly = false, mapLook = "satellite"))
+        val decoded = AppJson.decodeFromString<Saved>(encoded)
+        assertEquals("satellite", decoded.mapLook)
+        assertFalse(decoded.voice)
+        assertFalse(decoded.voiceHeadphonesOnly)
     }
 
     @Test fun `manifest maps alani ile ve alansiz ayristirilir`() {

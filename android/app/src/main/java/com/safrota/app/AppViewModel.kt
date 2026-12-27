@@ -722,10 +722,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else v.copy(lines = v.lines + SavedLine(LineBrief(l.id, l.short, l.long, l.mode, l.color, l.approx, l.noSchedule), _state.value.city?.id ?: ""))
     }
     fun forget(t: Target) { save { if (t == Target.HOME) it.copy(home = null) else it.copy(work = null) } }
-    fun setVoice(on: Boolean) {
-        if (!on) JourneyService.setSpeaker(false)
-        save { it.copy(voice = on) }
-    }
+    fun setVoice(on: Boolean) = save { it.copy(voice = on) }
+    fun setVoiceHeadphonesOnly(on: Boolean) = save { it.copy(voiceHeadphonesOnly = on) }
     fun setMapLook(look: String) = save { it.copy(mapLook = look) }
     fun download(provinceId: String) { viewModelScope.launch { offline.download(provinceId) } }
     fun cancelOffline(id: String) = offline.cancelDownload(id)

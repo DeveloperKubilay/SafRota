@@ -18,6 +18,7 @@ import kotlinx.serialization.encodeToString
     val recents: List<Place> = emptyList(),
     val visits: List<Visit> = emptyList(),
     val voice: Boolean = true,
+    val voiceHeadphonesOnly: Boolean = true,
     val mapLook: String = "auto",
 )
 
