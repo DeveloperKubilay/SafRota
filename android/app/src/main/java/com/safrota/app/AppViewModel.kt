@@ -24,6 +24,7 @@ enum class Target { ANY, FROM, TO, HOME, WORK }
 sealed interface Screen {
     data object Home : Screen
     data class Search(val target: Target) : Screen
+    data class PickOnMap(val target: Target) : Screen
     data class Stop(val id: String) : Screen
     /** [stop] ve [head]: hattın hangi yönünün açılacağını ve işaretlenecek durağı belirler. */
     data class Line(val id: String, val stop: String? = null, val head: String = "", val aboard: Boolean = false) : Screen
@@ -85,6 +86,9 @@ data class UiState(
     val boards: Map<String, List<BoardRow>> = emptyMap(), // kaydedilen duraklar
     val finding: Boolean = false,
     val findFailed: Boolean = false,
+    val pickCenter: LatLon? = null,
+    val pickLabel: String = "",
+    val pickBusy: Boolean = false,
     val saved: Saved = Saved(),
     val message: String? = null,
     val retry: Boolean = false,
@@ -105,6 +109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var cityJob: Job? = null
     private var nearbyJob: Job? = null
     private var finder: Job? = null
+    private var pickJob: Job? = null
     private var locating: Job? = null
     private val visibleFlow = MutableStateFlow(false)
     private var trail = emptyList<Fix>()
@@ -192,14 +197,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun push(s: Screen) {
         selection?.cancel()
         if (s is Screen.Search) finder?.cancel()
+        if (s is Screen.PickOnMap) pickJob?.cancel()
         _state.update {
             it.copy(
                 message = if (it.retry) it.message else null,
-                stack = it.stack.filterNot { x -> (x is Screen.Search && x.target != Target.ANY) || x == s } + s,
+                stack = it.stack.filterNot { x -> (x is Screen.Search && x.target != Target.ANY) || x is Screen.PickOnMap || x == s } + s,
                 query = if (s is Screen.Search) "" else it.query,
                 found = if (s is Screen.Search) emptyList() else it.found,
                 finding = if (s is Screen.Search) false else it.finding,
                 findFailed = if (s is Screen.Search) false else it.findFailed,
+                pickCenter = if (s is Screen.PickOnMap) null else it.pickCenter,
+                pickLabel = if (s is Screen.PickOnMap) "" else it.pickLabel,
+                pickBusy = if (s is Screen.PickOnMap) false else it.pickBusy,
             )
         }
         enter(s)
@@ -426,19 +435,68 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (query.trim().length < 2) { _state.update { it.copy(found = emptyList(), finding = false, findFailed = false) }; return }
         finder = viewModelScope.launch {
             _state.update { it.copy(finding = true, findFailed = false) }
-            if (!immediate) delay(250)
+            if (!immediate) delay(200)
+            val trimmed = query.trim()
             val near = _state.value.me?.takeIf { inCity(it) } ?: _state.value.city?.center?.let { LatLon(it[0], it[1]) } ?: LatLon(39.0, 35.0)
+            val roundedNear = LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0)
             val bounds = _state.value.city?.bounds?.takeIf { it.size == 4 } ?: offline.provinceAt(near)?.bounds?.takeIf { it.size == 4 }
             val cityName = _state.value.city?.takeIf { it.id != "tcdd" }?.name ?: offline.provinceAt(near)?.name
-            val r = try {
-                api.search(_state.value.city?.id.orEmpty(), query.trim(), LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0), bounds, cityName)
+            val cityId = _state.value.city?.id.orEmpty()
+            val local = try {
+                api.searchLocal(cityId, trimmed, roundedNear)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(findFailed = true, trouble = reason(e)) }
+                _state.update { it.copy(findFailed = true, trouble = reason(e), finding = false) }
+                return@launch
+            }
+            val needOnline = local.isEmpty() || looksLikeAddress(trimmed)
+            _state.update { it.copy(found = local, finding = needOnline) }
+            if (!needOnline) return@launch
+            val remote = try {
+                api.searchOnline(trimmed, roundedNear, bounds, cityName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(found = r, finding = false) }
+            _state.update { it.copy(found = mergePlaces(remote, local), finding = false) }
+        }
+    }
+
+    fun updatePickCenter(lat: Double, lon: Double) {
+        val c = LatLon(lat, lon)
+        _state.update { it.copy(pickCenter = c, pickBusy = true) }
+        pickJob?.cancel()
+        pickJob = viewModelScope.launch {
+            delay(220)
+            val label = try {
+                api.name(_state.value.city?.id.orEmpty(), lat, lon)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }.orEmpty()
+            _state.update { if (it.pickCenter == c) it.copy(pickLabel = label, pickBusy = false) else it }
+        }
+    }
+
+    fun confirmMapPick(target: Target) {
+        val s = _state.value
+        val c = s.pickCenter ?: s.me ?: s.city?.center?.let { LatLon(it[0], it[1]) } ?: return
+        val fallback = when (target) {
+            Target.HOME -> "Seçtiğin ev konumu"
+            Target.WORK -> "Seçtiğin iş konumu"
+            else -> "Seçilen nokta"
+        }
+        val p = Place(s.pickLabel.ifBlank { fallback }, c.lat, c.lon, "pin")
+        pick(target, p)
+        if (s.pickLabel.isBlank() && (target == Target.HOME || target == Target.WORK)) {
+            val home = target == Target.HOME
+            viewModelScope.launch {
+                val named = p.copy(name = runCatching { api.name(_state.value.city?.id.orEmpty(), c.lat, c.lon) }.getOrNull() ?: return@launch)
+                save { if (home && it.home == p) it.copy(home = named) else if (!home && it.work == p) it.copy(work = named) else it }
+            }
         }
     }
 

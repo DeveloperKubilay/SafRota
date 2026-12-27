@@ -90,6 +90,7 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
         LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
             if (q.isBlank()) {
                 if (target == Target.FROM || (target in setOf(Target.HOME, Target.WORK) && s.me != null)) item { PlaceRow(R.drawable.ic_my_location, "Bulunduğun yer", "") { vm.useMyLocation(target) } }
+                item { PlaceRow(R.drawable.ic_place, "Haritadan seç", "Haritayı kaydırıp tam binayı işaretle") { vm.push(Screen.PickOnMap(target)) } }
                 if (target == Target.ANY || target == Target.TO) item {
                     Column(Modifier.padding(bottom = 8.dp)) {
                         SectionTitle("Sana en yakın", Modifier.padding(top = 0.dp))
@@ -105,8 +106,11 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
                 // Başka şehirdeki eski aramalar burada işe yaramaz.
                 val center = s.city?.center
                 items(s.saved.recents.filter { center == null || meters(it.lat, it.lon, center[0], center[1]) < 120_000 }) { p -> PlaceRow(R.drawable.ic_history, p.name, p.area) { vm.pick(target, p) } }
-                item { Note("İpucu: haritada istediğin yere dokunarak da yer seçebilirsin.", Modifier.padding(top = 12.dp)) }
+                item { Note("İpucu: kapı numarası için cadde/sokak adını da yazabilir ya da Haritadan seçebilirsin.", Modifier.padding(top = 12.dp)) }
                 return@LazyColumn
+            }
+            if (s.finding && (local.lines.isNotEmpty() || local.stops.isNotEmpty() || s.found.isNotEmpty())) {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), color = sr.cobalt, trackColor = sr.sunken) }
             }
             // "Nereye?" kutusuna hat yazan da hattını bulsun.
             val nearby = NEARBY.any { it.equals(q.trim(), true) }
@@ -124,7 +128,20 @@ fun SearchScreen(target: Target, s: UiState, vm: AppViewModel) {
             val known = if (nearby) emptySet() else local.stops.mapTo(HashSet()) { it.key }
             items(s.found.filterNot { it.kind == "stop" && fold(it.name) in known }.let { f -> if (nearby && s.me != null) f.sortedBy { meters(s.me.lat, s.me.lon, it.lat, it.lon) } else f }) { p -> PlaceRow(if (p.kind == "stop") modeIcon(p.mode.ifBlank { "bus" }) else R.drawable.ic_place, p.name, listOfNotNull(p.area.ifBlank { null }, s.me?.let { m -> meters(m.lat, m.lon, p.lat, p.lon) }?.takeIf { it < 60_000 }?.let(::distance)).joinToString(", ")) { vm.pick(target, p) } }
             if (!lineFirst) lineRows()
-            if (local.lines.isEmpty() && local.stops.isEmpty() && s.found.isEmpty()) item { if (s.finding) Busy() else if (s.findFailed) Failure("Arama yapılamadı. ${s.trouble}") { vm.find(q) } else Note("“$q” için sonuç yok. Yazımı kontrol et ya da daha kısa yaz.", Modifier.padding(top = 12.dp)) }
+            if (local.lines.isEmpty() && local.stops.isEmpty() && s.found.isEmpty()) item {
+                if (s.finding) Busy()
+                else if (s.findFailed) Failure("Arama yapılamadı. ${s.trouble}") { vm.find(q) }
+                else Column {
+                    Note(
+                        if (q.any { it.isDigit() }) "“$q” bulunamadı. Kapı numarası için sokak veya cadde adını da ekle (ör. Atatürk Cd. No 12) ya da haritada işaretle."
+                        else "“$q” için sonuç yok. Yazımı kontrol et ya da haritada işaretle.",
+                        Modifier.padding(top = 12.dp),
+                    )
+                    PlaceRow(R.drawable.ic_place, "Haritadan seç", "Haritayı kaydırıp tam binayı işaretle") { vm.push(Screen.PickOnMap(target)) }
+                }
+            } else if (looksLikeAddress(q.trim()) && !s.finding && s.found.isNotEmpty()) {
+                item { PlaceRow(R.drawable.ic_place, "Aradığın bina çıkmadı mı? Haritadan seç", "Haritayı kaydırıp tam binayı işaretle") { vm.push(Screen.PickOnMap(target)) } }
+            }
         }
     }
 }

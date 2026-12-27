@@ -167,10 +167,12 @@ private fun App(vm: AppViewModel = viewModel()) {
         val collapsedDp = minOf(98.dp + navBarBottom, maxHeight * 0.45f)
         val expandedDp = maxOf(collapsedDp, when (baseScreen) {
             is Screen.PlaceView -> 190.dp + navBarBottom
+            is Screen.PickOnMap -> 196.dp + navBarBottom
             else -> maxHeight * 0.82f
         })
         val halfDp = when (baseScreen) {
             is Screen.PlaceView -> 190.dp + navBarBottom
+            is Screen.PickOnMap -> 196.dp + navBarBottom
             Screen.Home -> maxHeight * 0.46f
             else -> maxHeight * 0.5f
         }.coerceIn(collapsedDp, expandedDp)
@@ -262,7 +264,13 @@ private fun App(vm: AppViewModel = viewModel()) {
 
         // Tam sayfa açıkken ekran okuyucu alttaki haritayı ve ana ekranı okumasın.
         Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
-            TransitMap(s, locate, settledBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops) { vm.push(Screen.PlaceView(it)) }
+            TransitMap(s, locate, settledBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops, { vm.push(Screen.PlaceView(it)) }, onCenterIdle = vm::updatePickCenter)
+            if (s.screen is Screen.PickOnMap) {
+                Box(Modifier.fillMaxSize().padding(bottom = mapBottomDp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(8.dp).background(sr.ink.copy(alpha = 0.35f), CircleShape))
+                    Glyph(R.drawable.ic_place, null, Modifier.size(44.dp).offset(y = (-20).dp), tint = sr.coral)
+                }
+            }
             Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (s.screen != Screen.Home) RoundButton(R.drawable.ic_arrow_back, "Geri") { vm.back() }
                 else Surface({ vm.push(Screen.Cities) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
@@ -271,28 +279,45 @@ private fun App(vm: AppViewModel = viewModel()) {
                         Glyph(R.drawable.ic_expand_more, "Şehri değiştir", Modifier.padding(start = 2.dp))
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                if (journey != null) {
-                    val activeVoice = s.saved.voice && headphonesConnected
-                    RoundButton(
-                        if (activeVoice) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
-                        if (activeVoice) "Sesli yönlendirmeyi kapat" else "Sesli yönlendirmeyi aç",
-                        tint = if (activeVoice) sr.cobalt else sr.muted,
-                    ) {
-                        if (headphonesConnected) vm.setVoice(!s.saved.voice)
-                        else {
-                            if (!s.saved.voice) vm.setVoice(true)
-                            vm.say("Sesli yönlendirme yalnızca kulaklık takılıyken çalışır.")
+                val pickScreen = s.screen as? Screen.PickOnMap
+                if (pickScreen != null) {
+                    val label = when (pickScreen.target) {
+                        Target.HOME -> "Evini haritada seç"
+                        Target.WORK -> "İşini haritada seç"
+                        Target.FROM -> "Başlangıcı seç"
+                        Target.TO -> "Varışı seç"
+                        Target.ANY -> "Haritadan seç"
+                    }
+                    Surface(shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
+                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, style = MaterialTheme.typography.titleMedium)
                         }
                     }
-                }
-                Surface({ vm.push(Screen.Search(Target.ANY)) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
-                    Row(Modifier.heightIn(min = 48.dp).padding(start = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Glyph(R.drawable.ic_search, null)
-                        Text("Hat, durak", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    if (journey != null) {
+                        val activeVoice = s.saved.voice && headphonesConnected
+                        RoundButton(
+                            if (activeVoice) R.drawable.ic_volume_up else R.drawable.ic_volume_off,
+                            if (activeVoice) "Sesli yönlendirmeyi kapat" else "Sesli yönlendirmeyi aç",
+                            tint = if (activeVoice) sr.cobalt else sr.muted,
+                        ) {
+                            if (headphonesConnected) vm.setVoice(!s.saved.voice)
+                            else {
+                                if (!s.saved.voice) vm.setVoice(true)
+                                vm.say("Sesli yönlendirme yalnızca kulaklık takılıyken çalışır.")
+                            }
+                        }
                     }
+                    Surface({ vm.push(Screen.Search(Target.ANY)) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
+                        Row(Modifier.heightIn(min = 48.dp).padding(start = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(R.drawable.ic_search, null)
+                            Text("Hat, durak", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    if (s.screen == Screen.Home) RoundButton(R.drawable.ic_settings, "Ayarlar") { vm.push(Screen.Settings) }
                 }
-                if (s.screen == Screen.Home) RoundButton(R.drawable.ic_settings, "Ayarlar") { vm.push(Screen.Settings) }
             }
             Row(
                 Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = mapBottomDp + 12.dp),
@@ -352,6 +377,7 @@ private fun App(vm: AppViewModel = viewModel()) {
                             is Screen.Stop -> StopSheet(s, vm)
                             is Screen.Line -> LineSheet(s, vm)
                             is Screen.PlaceView -> PlaceSheet(screen.place, vm)
+                            is Screen.PickOnMap -> PickOnMapSheet(screen.target, s, vm)
                             is Screen.RouteView -> RouteSheet(s, vm, journey, onStart = {
                                 asksAlone = false
                                 asking()

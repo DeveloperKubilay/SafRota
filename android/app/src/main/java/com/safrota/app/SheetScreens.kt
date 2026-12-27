@@ -380,6 +380,30 @@ fun PlaceSheet(p: Place, vm: AppViewModel) {
 }
 
 @Composable
+fun PickOnMapSheet(target: Target, s: UiState, vm: AppViewModel) {
+    val sub = when (target) {
+        Target.HOME -> "Ev konumu"
+        Target.WORK -> "İş konumu"
+        Target.FROM -> "Başlangıç noktası"
+        Target.TO -> "Varış noktası"
+        Target.ANY -> "Haritadan seçilen nokta"
+    }
+    val title = s.pickLabel.ifBlank { if (s.pickBusy) "Adres bakılıyor..." else "Haritayı kaydır veya binaya dokun" }
+    Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+        SheetHead(title, sub, { vm.back() })
+        Button(
+            onClick = { vm.confirmMapPick(target) },
+            enabled = s.pickCenter != null,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = sr.cobalt, contentColor = sr.onCobalt),
+        ) {
+            Text("Bu noktayı seç", style = MaterialTheme.typography.titleSmall)
+        }
+    }
+}
+
+@Composable
 fun JourneyCard(j: ActiveJourney, vm: AppViewModel, onNext: (() -> Unit)? = null, onClick: () -> Unit) {
     val leg = j.route.legs.getOrNull(j.state.leg)
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(sr.sunken).clickable(onClick = onClick).padding(16.dp)) {

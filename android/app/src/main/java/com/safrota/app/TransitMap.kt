@@ -64,13 +64,14 @@ private fun point(lat: Double, lon: Double) = Feature.fromGeometry(Point.fromLng
 private fun line(p: List<LatLon>) = Feature.fromGeometry(LineString.fromLngLats(p.map { Point.fromLngLat(it.lon, it.lat) }))
 
 @Composable
-fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, onVehicle: (String?) -> Unit, onHold: (Double, Double) -> Unit, modifier: Modifier = Modifier, offline: OfflineMaps, shops: suspend (Int, Int) -> List<Place>, onShop: (Place) -> Unit) {
+fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, onVehicle: (String?) -> Unit, onHold: (Double, Double) -> Unit, modifier: Modifier = Modifier, offline: OfflineMaps, shops: suspend (Int, Int) -> List<Place>, onShop: (Place) -> Unit, onCenterIdle: (Double, Double) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val pick by rememberUpdatedState(onStop)
     val hold by rememberUpdatedState(onHold)
     val follow by rememberUpdatedState(onVehicle)
     val open by rememberUpdatedState(onShop)
+    val centerIdle by rememberUpdatedState(onCenterIdle)
     val currentScreen by rememberUpdatedState(s.screen)
     val pad by rememberUpdatedState(with(density) { bottom.roundToPx() })
     val dark = sr.dark
@@ -207,6 +208,10 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
             }
             val reach = with(density) { 18.dp.toPx() }
             m.addOnMapClickListener { at ->
+                if (currentScreen is Screen.PickOnMap) {
+                    m.animateCamera(CameraUpdateFactory.newLatLng(at), 250)
+                    return@addOnMapClickListener true
+                }
                 val p = m.projection.toScreenLocation(at)
                 val bus = m.queryRenderedFeatures(RectF(p.x - reach, p.y - reach, p.x + reach, p.y + reach), "$VEHICLES-dot").firstOrNull { it.hasProperty("vid") }
                 if (bus != null) { follow(bus.getStringProperty("vid")); return@addOnMapClickListener true }
@@ -237,6 +242,9 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
             // Kullanıcı haritayı kendisi kaydırınca izleme bırakılır.
             m.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) follow(null) }
             m.addOnCameraIdleListener {
+                if (currentScreen is Screen.PickOnMap) {
+                    m.cameraPosition.target?.let { centerIdle(it.latitude, it.longitude) }
+                }
                 val b = m.projection.visibleRegion.latLngBounds
                 fun hundredth(d: Double) = (d * 100).toInt()
                 squares = if (m.cameraPosition.zoom < SHOP_ZOOM) emptySet()
@@ -283,6 +291,16 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         m.moveCamera(CameraUpdateFactory.newLatLngZoom(at, if (me != null) 15.0 else if (c.id == "tcdd") 5.0 else 12.0))
     }
     LaunchedEffect(map, bottom) { map?.setPadding(0, 0, 0, pad) }
+    LaunchedEffect(map, s.screen) {
+        if (s.screen is Screen.PickOnMap) {
+            val m = map ?: return@LaunchedEffect
+            val target = m.cameraPosition.target ?: return@LaunchedEffect
+            delay(50)
+            m.setPadding(0, 0, 0, pad)
+            m.animateCamera(CameraUpdateFactory.newLatLngZoom(target, maxOf(m.cameraPosition.zoom, 16.5)), 350)
+            centerIdle(target.latitude, target.longitude)
+        }
+    }
     LaunchedEffect(locate) {
         val me = s.me
         if (locate > 0 && me != null) map?.animateCamera(

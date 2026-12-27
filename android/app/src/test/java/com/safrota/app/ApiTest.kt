@@ -70,6 +70,24 @@ class ApiTest {
         assertEquals("Fenerbahçe, Kadıköy, İstanbul", p1.area)
         val p2 = formatGeocodedAddress("Atatürk Cd.", "12", "Örnek Plaza", "Merkez", "Kadıköy", "İstanbul", null, 40.99, 29.03)!!
         assertEquals("Örnek Plaza (Atatürk Cd. No:12)", p2.name)
+        val p3 = formatGeocodedAddress("Bağdat Cd.", "No:149", "No:149", "Fenerbahçe", "Kadıköy", "İstanbul", null, 40.98, 29.04)!!
+        assertEquals("Bağdat Cd. No:149", p3.name)
+    }
+
+    @Test fun `adres tespiti ve sonuc birlestirme`() {
+        assertTrue(looksLikeAddress("Bağdat Caddesi No 90"))
+        assertTrue(looksLikeAddress("No 12"))
+        assertTrue(!looksLikeAddress("Kadıköy"))
+        assertTrue(!looksLikeAddress("19F"))
+        val online = listOf(Place("Bağdat Caddesi No:90", 40.9802, 29.0420, "place", "Fenerbahçe, İstanbul"))
+        val local = listOf(
+            Place("Bağdat Caddesi No:90", 40.9803, 29.0421, "place", "Kadıköy"),
+            Place("Bağdat Caddesi", 40.9750, 29.0500, "street", "Kadıköy"),
+        )
+        val merged = mergePlaces(online, local)
+        assertEquals(2, merged.size)
+        assertEquals("Fenerbahçe, İstanbul", merged[0].area)
+        assertEquals("Bağdat Caddesi", merged[1].name)
     }
 
     @Test fun `izmir canli`() = runBlocking {
