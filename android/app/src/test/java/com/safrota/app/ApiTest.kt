@@ -111,6 +111,35 @@ class ApiTest {
         val addrLocal = listOf(Place("Bağdat Caddesi", 40.9800, 29.0420, "street", "Kadıköy"))
         val rankedAddr = mergeSearchResults("Bağdat Caddesi No:42/B", addrRemote, addrLocal, kuyubasi)
         assertEquals("Bağdat Caddesi No:42/B", rankedAddr[0].name)
+
+        assertEquals("42", extractHouseNumber("fenerbahce mah no 42 bagd"))
+        assertEquals("42/B", extractHouseNumber("Bağdat Cd. No:42/B"))
+        assertEquals("12", extractHouseNumber("no 12 atatu"))
+        assertEquals(null, extractHouseNumber("Kadıköy"))
+
+        val expanded = expandAddressQueries(
+            "fenerbahce mah no 42 bagd",
+            listOf(
+                Place("Bağdat Parkı", 40.9800, 29.0420, "place", "Fenerbahçe Mahallesi, Kadıköy"),
+                Place("Bağdat Caddesi", 40.9800, 29.0420, "street", "Fenerbahçe Mahallesi, Kadıköy"),
+            ),
+        )
+        assertEquals(listOf("Bağdat Caddesi No:42, Fenerbahçe Mahallesi, Kadıköy"), expanded)
+
+        val jumbledRemote = listOf(
+            Place("Fenerbahçe", 40.9780, 29.0400, "place", "Kadıköy, İstanbul"),
+            Place("Bağdat Caddesi No:42", 40.9810, 29.0424, "place", "Fenerbahçe, Kadıköy, İstanbul"),
+        )
+        val jumbledLocal = listOf(Place("Bağdat Caddesi", 40.9800, 29.0420, "street", "Fenerbahçe Mahallesi, Kadıköy"))
+        val rankedJumbled = mergeSearchResults("fenerbahce mah no 42 bagd", jumbledRemote, jumbledLocal, kuyubasi)
+        assertEquals("Bağdat Caddesi No:42", rankedJumbled[0].name)
+        assertEquals("Bağdat Caddesi", rankedJumbled[1].name)
+        assertEquals("Fenerbahçe", rankedJumbled[2].name)
+
+        runBlocking {
+            val foundLocal = api().searchLocal("istanbul", "zuhtupasa mah no 42 bagd", kuyubasi)
+            assertTrue(foundLocal.any { "bagdat" in fold(it.name) && it.kind == "street" })
+        }
     }
 
     @Test fun `izmir canli`() = runBlocking {

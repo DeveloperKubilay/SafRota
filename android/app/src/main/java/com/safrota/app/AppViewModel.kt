@@ -454,7 +454,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(found = local, finding = needOnline) }
             if (!needOnline) return@launch
             val remote = try {
-                api.searchOnline(trimmed, roundedNear, bounds, cityName)
+                api.searchOnline(trimmed, roundedNear, bounds, cityName, local)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

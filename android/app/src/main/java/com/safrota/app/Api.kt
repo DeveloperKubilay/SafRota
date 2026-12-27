@@ -180,14 +180,28 @@ class Api(
         places.search(q, near, trips(city).search(q, near))
     }
 
-    suspend fun searchOnline(q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null): List<Place> = withContext(Dispatchers.Default) {
-        try { geocode(q.trim(), near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    suspend fun searchOnline(q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null, local: List<Place> = emptyList()): List<Place> = withContext(Dispatchers.Default) {
+        val expanded = expandAddressQueries(q, local)
+        val combined = coroutineScope {
+            val expJobs = expanded.map { eq ->
+                async {
+                    try { geocode(eq, near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                }
+            }
+            val rawJob = async {
+                try { geocode(q.trim(), near, bounds, cityName) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            }
+            val expResults = expJobs.awaitAll().flatten()
+            val rawResults = rawJob.await()
+            expResults + rawResults
+        }
+        mergePlaces(combined, emptyList(), limit = 12)
     }
 
     suspend fun search(city: String, q: String, near: LatLon, bounds: List<Double>? = null, cityName: String? = null): List<Place> = withContext(Dispatchers.Default) {
         val local = searchLocal(city, q, near)
         if (local.isNotEmpty() && !shouldSearchOnline(q)) return@withContext local
-        val remote = searchOnline(q, near, bounds, cityName)
+        val remote = searchOnline(q, near, bounds, cityName, local)
         if (local.isEmpty()) return@withContext remote
         if (remote.isEmpty()) return@withContext local
         mergeSearchResults(q, remote, local, near)
@@ -212,6 +226,9 @@ private val ADDR_CAD_PREFIX = Regex("\\b(?:cad|cd)\\.?(?=\\s|$)", RegexOption.IG
 private val ADDR_SOK_PREFIX = Regex("\\b(?:sok|sk)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val ADDR_BLV_PREFIX = Regex("\\bblv\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val SLASH_HOUSE_NUM = Regex("(\\d+)\\s*/\\s*[A-Za-z0-9]+")
+private val EXPLICIT_HOUSE_NUM = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(\\d{1,4}(?:\\s*/\\s*[A-Za-z0-9]+)?)\\b", RegexOption.IGNORE_CASE)
+private val STANDALONE_HOUSE_NUM = Regex("\\b(\\d{1,4}(?:\\s*/\\s*[A-Za-z0-9]+)?)\\b")
+private val STREET_SUFFIX = Regex("\\b(?:caddesi|sokağı|sokagi|bulvarı|bulvari|yolu|meydanı|meydani|cad\\.?|sok\\.?)\\b", RegexOption.IGNORE_CASE)
 private val TRANSIT_LINE_CODE = Regex("^[A-Za-zÇĞİÖŞÜçğıöşü]{0,2}\\d{1,3}[A-Za-z]{0,2}$")
 private val NEARBY_CATEGORY_KEYS = setOf(
     "eczane", "market", "atm", "firin", "pastane", "kafe", "lokanta", "hastane", "tuvalet",
@@ -221,6 +238,21 @@ private val NEARBY_CATEGORY_KEYS = setOf(
 internal fun looksLikeAddress(q: String): Boolean {
     val t = q.trim()
     return t.length >= 4 && t.any { it.isDigit() } && t.any { it.isLetter() }
+}
+
+internal fun extractHouseNumber(q: String): String? {
+    if (!looksLikeAddress(q)) return null
+    val match = EXPLICIT_HOUSE_NUM.find(q) ?: STANDALONE_HOUSE_NUM.find(q) ?: return null
+    return match.groupValues[1].replace(Regex("\\s*/\\s*"), "/").trim().takeIf { it.isNotEmpty() }
+}
+
+internal fun expandAddressQueries(q: String, local: List<Place>): List<String> {
+    val num = extractHouseNumber(q) ?: return emptyList()
+    return local
+        .filter { it.kind == "street" || STREET_SUFFIX.containsMatchIn(it.name) }
+        .distinctBy { fold(it.name) to fold(it.area) }
+        .take(2)
+        .map { st -> listOfNotNull("${st.name} No:$num", st.area.takeIf { it.isNotBlank() }).joinToString(", ") }
 }
 
 internal fun shouldSearchOnline(q: String): Boolean {
@@ -256,7 +288,6 @@ internal fun mergePlaces(primary: List<Place>, secondary: List<Place>, limit: In
 }
 
 internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Place>, near: LatLon, limit: Int = 15): List<Place> {
-    if (looksLikeAddress(q)) return mergePlaces(remote, local, limit)
     if (remote.isEmpty()) return local.take(limit)
     if (local.isEmpty()) return remote.take(limit)
     val deduped = ArrayList<Place>(remote.size + local.size)
@@ -264,6 +295,24 @@ internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Plac
         val dupIdx = deduped.indexOfFirst { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }
         if (dupIdx < 0) deduped.add(p)
         else if (p.area.length > deduped[dupIdx].area.length) deduped[dupIdx] = p
+    }
+    if (looksLikeAddress(q)) {
+        val numBase = extractHouseNumber(q)?.substringBefore("/")
+        val exactNumRegex = numBase?.let { Regex("\\bno:\\s*${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+        return deduped.sortedWith(
+            compareBy<Place>(
+                { p ->
+                    val hasNo = "no:" in fold(p.name)
+                    when {
+                        hasNo && (exactNumRegex == null || exactNumRegex.containsMatchIn(p.name)) -> 0
+                        hasNo -> 1
+                        p.kind == "street" || STREET_SUFFIX.containsMatchIn(p.name) -> 2
+                        else -> 3
+                    }
+                },
+                { p -> meters(near.lat, near.lon, p.lat, p.lon) / 1000.0 },
+            ),
+        ).take(limit)
     }
     val qFold = fold(q.trim())
     val qWords = qFold.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 2 }

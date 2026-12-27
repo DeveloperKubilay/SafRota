@@ -43,7 +43,7 @@ class Places(private val open: (String) -> InputStream?) {
         init { var e = y * 20_000; lat = IntArray(size) { e += b.z(); e }; e = x * 25_000; lon = IntArray(size) { e += b.z(); e } }
         val plain = areas.map { words(it) }
         fun name(i: Int) = String(names, at[i], at[i + 1] - at[i] - 1, LATIN)
-        fun place(i: Int) = Place(name(i), lat[i] / 1e5, lon[i] / 1e5, area = areas[area[i]])
+        fun place(i: Int) = Place(name(i), lat[i] / 1e5, lon[i] / 1e5, kind = if (types[type[i]].first == "street") "street" else "place", area = areas[area[i]])
     }
 
     private val tiles = HashMap<String, SoftReference<Tile>>()
