@@ -52,7 +52,7 @@ fun HomeSheet(s: UiState, vm: AppViewModel, locationNeed: String?, askLocation: 
         val known = often.ifEmpty { s.city?.places.orEmpty() }
         if (known.isNotEmpty()) {
             item {
-                if (often.isEmpty()) SectionTitle("${s.city!!.name} şehrinin gözde yerleri")
+                if (often.isEmpty()) SectionTitle("Öne çıkan yerler")
                 else Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.Bottom) {
                     SectionTitle("Sık gittiklerin", Modifier.weight(1f))
                     TextButton({ editing = !editing }) { Text(if (editing) "Bitti" else "Düzenle", style = MaterialTheme.typography.labelLarge) }
@@ -70,7 +70,7 @@ fun HomeSheet(s: UiState, vm: AppViewModel, locationNeed: String?, askLocation: 
         if (here != null && away) item {
             Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(sr.sunken).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${here.name} yakınındasın.", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                Choice("${here.name} şehrine geç", true) { vm.chooseCity(here) }
+                Choice("${here.name} seç", true) { vm.chooseCity(here) }
             }
         }
         val rail = s.lines.filter { it.mode != "bus" }
@@ -109,7 +109,7 @@ fun HomeSheet(s: UiState, vm: AppViewModel, locationNeed: String?, askLocation: 
             item(key = "n" + n.stop.id) { StopRow(n.stop.name, n.stop.mode, distance(n.meters)) { vm.push(Screen.Stop(n.stop.id)) } }
             n.rows?.let(::merged)?.forEach { (r, later) -> item { DepartureRow(r, later, r.lineId?.let { id -> { vm.push(Screen.Line(id, n.stop.id, r.head)) } }) } }
         }
-        if (s.city != null && "bus" !in s.city.modes) item { Note("${s.city.name} belediyesi otobüs verisi yayımlamıyor. Şimdilik yalnız raylı hatlar var.", Modifier.padding(top = 12.dp)) }
+        if (s.city != null && s.city.id != "tcdd" && "bus" !in s.city.modes) item { Note("${s.city.name} belediyesi otobüs verisi yayımlamıyor. Şimdilik yalnız raylı hatlar var.", Modifier.padding(top = 12.dp)) }
         if (rail.isNotEmpty()) {
             rail.groupBy { it.mode }.forEach { (mode, list) ->
                 item { SectionTitle(modeName(mode)) }
@@ -261,7 +261,7 @@ fun LineSheet(s: UiState, vm: AppViewModel) {
         if (l.live && !choosing && s.vehicles != null) item { ApproachCard(s, vm) }
         if (dir != null && dir.stops.size > 1) item {
             Choice(if (choosing) "Vazgeç" else "İneceğin durağı seç", !choosing, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().heightIn(min = 52.dp), if (choosing) null else R.drawable.ic_flag) { vm.pickRide(!choosing) }
-            if (!choosing) Note("İneceğiniz durağa yaklaşınca bildirim gönderilir.")
+            if (!choosing) Note("İneceğin durağa yaklaşınca bildirim gelir.")
             if (choosing) {
                 Text(if (from == null) "Hangi durakta bineceksin?" else "Hangi durakta ineceksin?", Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp), style = MaterialTheme.typography.titleMedium)
                 if (from != null) Row(Modifier.padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -275,6 +275,7 @@ fun LineSheet(s: UiState, vm: AppViewModel) {
             if (s.ride?.aboard != true) item { SectionTitle("${dir.stops.size} durak") }
             val mine = (s.screen as? Screen.Line)?.stop ?: s.approach?.stop?.id
             val aboard = s.ride?.aboard == true
+            val firstShown = if (aboard && from != null) from else 0
             itemsIndexed(dir.stops) { i, st ->
                 // Otobüsteyken geçilen durakları kaydırmak gerekmesin.
                 if (aboard && from != null && i < from) return@itemsIndexed
@@ -285,7 +286,7 @@ fun LineSheet(s: UiState, vm: AppViewModel) {
                     else -> "sana en yakın"
                 }
                 Box(Modifier.alpha(if (choosing && from != null && i < from) 0.45f else 1f)) {
-                    StripStop(st.name, hex(lineHex(l.color, l.mode, l.id)), i == 0, i == dir.stops.lastIndex, note, i == 0 || i == dir.stops.lastIndex || note != null) { if (choosing) vm.pickRideStop(i) else vm.push(Screen.Stop(st.id)) }
+                    StripStop(st.name, hex(lineHex(l.color, l.mode, l.id)), i == firstShown, i == dir.stops.lastIndex, note, i == firstShown || i == dir.stops.lastIndex || note != null) { if (choosing) vm.pickRideStop(i) else vm.push(Screen.Stop(st.id)) }
                 }
             }
         }
@@ -410,8 +411,8 @@ fun JourneyCard(j: ActiveJourney, vm: AppViewModel, onNext: (() -> Unit)? = null
         Text(if (j.state.done) "Yolculuk tamamlandı" else "Aktif yolculuk", color = sr.cobalt, style = MaterialTheme.typography.labelMedium)
         Text(
             when {
-                j.state.done || leg == null -> "Hedefinize ulaştınız"
-                leg.isRide && j.state.riding -> if (j.state.stopsLeft == 0) "Bu durakta inin" else if (j.state.stopsLeft == 1) "Sıradaki durakta inin" else "${j.state.stopsLeft} durak sonra inin"
+                j.state.done || leg == null -> "Hedefine ulaştın"
+                leg.isRide && j.state.riding -> if (j.state.stopsLeft == 0) "Bu durakta in" else if (j.state.stopsLeft == 1) "Sıradaki durakta in" else "${j.state.stopsLeft} durak sonra in"
                 leg.isRide -> "${leg.anyLine()} bekleniyor"
                 else -> "${distance(leg.meters.toDouble())} yürü"
             }, style = MaterialTheme.typography.titleLarge,

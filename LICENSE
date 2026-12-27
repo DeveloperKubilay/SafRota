@@ -33,9 +33,12 @@ licenses, including:
   - AndroidX / Jetpack Compose / Material Icons (Apache 2.0)
   - Kotlinx Serialization (Apache 2.0)
   - Sofia Sans typeface (SIL Open Font License 1.1)
-  - OpenStreetMap contributors (ODbL), OpenMapTiles, OpenFreeMap
-  - Overture Maps Foundation / Foursquare Labs, Inc. (Apache 2.0)
-  - Sentinel-2 cloudless by EOX IT Services GmbH (CC-BY 4.0)
+  - Noto Sans typeface (SIL Open Font License 1.1)
+  - OpenStreetMap contributors (ODbL 1.0), OpenMapTiles, OpenFreeMap
+  - Planetiler (Apache 2.0), PMTiles / go-pmtiles (BSD-3-Clause)
+  - Photon / Komoot geocoder (based on OpenStreetMap data)
+  - Overture Maps Foundation (CDLA-Permissive-2.0) / Foursquare OS Places (Apache 2.0)
+  - Esri World Imagery (Powered by Esri, Maxar, Earthstar Geographics)
   - Municipal open transit data portals (IBB/IETT, Metro Istanbul, Izmir ESHOT, etc.)
 
 ---

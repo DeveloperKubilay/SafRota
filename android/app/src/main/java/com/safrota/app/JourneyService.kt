@@ -51,7 +51,8 @@ class JourneyService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var ending = false
     private var destroyed = false
-    private var focus: AudioFocusRequest? = null
+    @Volatile private var focus: AudioFocusRequest? = null
+    private val focusLock = Any()
     private val manager by lazy { getSystemService(NOTIFICATION_SERVICE) as NotificationManager }
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
@@ -159,7 +160,11 @@ class JourneyService : Service() {
                 if (near.isNotEmpty() && !j.state.riding && !j.state.done) {
                     near.forEach { told += "$i/${it.line}" }
                     val n = near.minOf { it.stopsAway ?: 0 }
-                    handle(route, listOf(Alert("${near.joinToString(" ve ") { it.line }} yaklaşıyor", if (n < 2) "${leg.from.name} durağına geliyor." else "${leg.from.name} durağına $n durak kaldı.", true)))
+                    val linesText = near.map { it.line }.let { list ->
+                        if (list.size <= 1) list.joinToString("") else list.dropLast(1).joinToString(", ") + " ve " + list.last()
+                    }
+                    val stopName = stopPlain(leg.from.name)
+                    handle(route, listOf(Alert("$linesText yaklaşıyor", if (n < 2) "$stopName — geliyor." else "$stopName — $n durak kaldı.", true)))
                 }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { /* bağlantı yoksa sonraki turda yeniden dener */ }
             delay(25_000)
@@ -184,8 +189,8 @@ class JourneyService : Service() {
             // Biniş fark edildi: titretmeden, yalnız kulaklıktan söylenir.
             if (alerts.isEmpty() && !j.state.estimated) route.legs.getOrNull(j.state.leg)?.let {
                 val who = if (metrobus(it.lineId)) "Metrobüse" else "${it.line} hattına"
-                val leftText = if (j.state.stopsLeft <= 1) "Sıradaki durakta ineceksiniz: ${it.to.name}." else "${j.state.stopsLeft} durak sonra ineceksiniz: ${it.to.name}."
-                speak("$who bindiniz. $leftText")
+                val leftText = if (j.state.stopsLeft <= 1) "Sıradaki durakta ineceksin: ${it.to.name}." else "${j.state.stopsLeft} durak sonra ineceksin: ${it.to.name}."
+                speak("$who bindin. $leftText")
             }
         }
         active.value = ActiveJourney(route, j.state, j.canUndo(System.currentTimeMillis()))
@@ -214,8 +219,8 @@ class JourneyService : Service() {
     private fun ongoing(route: Route, s: JourneyState): Notification {
         val leg = route.legs.getOrNull(s.leg)
         val (title, text) = when {
-            s.done || leg == null -> "Hedefinize ulaştınız" to ""
-            leg.isRide && s.riding -> (if (s.stopsLeft == 0) "Bu durakta inin" else if (s.stopsLeft == 1) "Sıradaki durakta inin" else "${s.stopsLeft} durak sonra inin") to "${leg.to.name} durağında ineceksiniz" + if (s.estimated) " (tahmini)" else ""
+            s.done || leg == null -> "Hedefine ulaştın" to ""
+            leg.isRide && s.riding -> (if (s.stopsLeft == 0) "Bu durakta in" else if (s.stopsLeft == 1) "Sıradaki durakta in" else "${s.stopsLeft} durak sonra in") to "İniş: ${stopPlain(leg.to.name)}" + if (s.estimated) " (tahmini)" else ""
             leg.isRide -> "${leg.anyLine()} bekleniyor" to "${leg.from.name}, ${clock(leg.from.time)}"
             else -> "${distance(leg.meters.toDouble())} yürü" to leg.to.name.takeIf { it != "END" }.orEmpty()
         }
@@ -227,9 +232,12 @@ class JourneyService : Service() {
 
     private fun open() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
 
-    private fun abandonFocus() {
-        focus?.let { audio.abandonAudioFocusRequest(it) }
-        focus = null
+    private fun abandonFocus(only: AudioFocusRequest? = null) {
+        val toAbandon = synchronized(focusLock) {
+            if (only != null && focus !== only) return
+            focus.also { focus = null }
+        }
+        toAbandon?.let { audio.abandonAudioFocusRequest(it) }
     }
 
     /** Yalnız kulaklık takılıyken konuşur; otobüste hoparlörden bağırmaz. */
@@ -243,19 +251,20 @@ class JourneyService : Service() {
             setAudioAttributes(attrs)
             setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) = Unit
-                override fun onDone(id: String?) { if (focus === req) abandonFocus() }
-                override fun onStop(utteranceId: String?, interrupted: Boolean) { if (focus === req) abandonFocus() }
-                @Deprecated("Eski Android sürümleri çağırır") override fun onError(id: String?) { if (focus === req) abandonFocus() }
+                override fun onDone(id: String?) = abandonFocus(req)
+                override fun onStop(utteranceId: String?, interrupted: Boolean) = abandonFocus(req)
+                @Deprecated("Eski Android sürümleri çağırır") override fun onError(id: String?) = abandonFocus(req)
             })
             // Telefon görüşmesi sırasında odak verilmez; araya girip konuşma, titreşim yeter.
             if (audio.requestAudioFocus(req) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
-            focus = req
-            if (speak(text, TextToSpeech.QUEUE_FLUSH, null, "safrota") == TextToSpeech.ERROR) abandonFocus()
+            synchronized(focusLock) { focus = req }
+            if (speak(text, TextToSpeech.QUEUE_FLUSH, null, "safrota") == TextToSpeech.ERROR) abandonFocus(req)
         }
     }
 
     private fun finish() {
         keep.delete()
+        manager.cancel(2)
         abandonFocus()
         wake?.takeIf { it.isHeld }?.release()
         wake = null
@@ -269,6 +278,7 @@ class JourneyService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        manager.cancel(2)
         abandonFocus()
         step = null
         back = null
@@ -316,6 +326,10 @@ class JourneyService : Service() {
             val m = context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             return m.areNotificationsEnabled() && m.getNotificationChannel(ALERTS)?.importance != NotificationManager.IMPORTANCE_NONE
         }
-        fun stop(context: Context) { java.io.File(context.filesDir, "yolculuk.json").delete(); context.stopService(Intent(context, JourneyService::class.java)) }
+        fun stop(context: Context) {
+            java.io.File(context.filesDir, "yolculuk.json").delete()
+            (context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(2)
+            context.stopService(Intent(context, JourneyService::class.java))
+        }
     }
 }

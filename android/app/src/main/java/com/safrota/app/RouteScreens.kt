@@ -80,7 +80,7 @@ fun PlanScreen(s: UiState, vm: AppViewModel, locationNeed: String?, askLocation:
                 s.planError != null -> item { Failure(s.planError, vm::plan) }
                 s.to == null -> item { Note("Nereye gideceğini seç.") }
                 p == null -> item { Busy() }
-                p.routes.isEmpty() && p.walk == null && s.city != null && "bus" !in s.city.modes -> item {
+                p.routes.isEmpty() && p.walk == null && s.city != null && s.city.id != "tcdd" && "bus" !in s.city.modes -> item {
                     Column(Modifier.padding(20.dp)) {
                         Text("Raylı hatlarla gidilemiyor.", style = MaterialTheme.typography.titleMedium)
                         Text("${s.city.name} belediyesi otobüs verisi yayımlamıyor; burada yalnız raylı hatları arayabiliyoruz. Otobüsle bir yol olabilir.", Modifier.padding(top = 4.dp), color = sr.muted)
@@ -201,7 +201,7 @@ fun RouteSheet(s: UiState, vm: AppViewModel, journey: ActiveJourney?, onStart: (
             Spacer(Modifier.height(8.dp))
         }
         item {
-            Choice(if (following) (if (journey!!.state.done) "Kapat" else if (sure) "Bitirmek için tekrar dokunun" else "Yolculuğu bitir") else if (replace) "Eskisini bitir, bunu başlat" else if (early) "Yolculuğu şimdiden başlat" else "Yolculuğu başlat", !following && !early, Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 54.dp), if (following) null else R.drawable.ic_navigation) { if (following) { if (sure || journey!!.state.done) onStop() else sure = true } else if (journey != null && !journey.state.done && !replace) replace = true else { replace = false; onStart() } }
+            Choice(if (following) (if (journey!!.state.done) "Kapat" else if (sure) "Bitirmek için tekrar dokun" else "Yolculuğu bitir") else if (replace) "Eskisini bitir, bunu başlat" else if (early) "Yolculuğu şimdiden başlat" else "Yolculuğu başlat", !following && !early, Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 54.dp), if (following) null else R.drawable.ic_navigation) { if (following) { if (journey!!.state.done) { onStop(); vm.goHome() } else if (sure) onStop() else sure = true } else if (journey != null && !journey.state.done && !replace) replace = true else { replace = false; onStart() } }
         }
         if (replace && !following) item { Note("Şu an başka bir yolculuğu takip ediyorsun.") }
         else if (!following && r.legs.any { it.isRide }) item { Note("İneceğin durağa yaklaşınca haber veririz, ekran kapalıyken bile." + (if (s.city?.live == true && r.legs.any { it.mode == "bus" }) " Binmeni beklerken otobüsün yaklaşınca da haber veririz." else "") + if (s.saved.voice) " Kulaklık takılıysa sesli söyleriz." else "") }
@@ -233,7 +233,16 @@ private fun WalkBlock(l: Leg, first: Boolean, last: Boolean, s: UiState, stop: S
         Canvas(Modifier.width(24.dp).fillMaxHeight()) {
             drawLine(dots, Offset(size.width / 2, 6f), Offset(size.width / 2, size.height - 6f), 4.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())))
         }
-        Text(if (l.meters < 40 && first) "Zaten duraktasın" else if (l.meters < 40) "Aynı yerde aktarma, ${duration(l.seconds)}" else (if (stop != null) "$stop durağına " else "") + "${duration(l.seconds)} yürü (${distance(l.meters.toDouble())})", Modifier.padding(start = 12.dp), color = sr.muted)
+        Text(
+            when {
+                l.meters < 40 && last -> "Hedefin hemen yanında"
+                l.meters < 40 && first -> "Zaten duraktasın"
+                l.meters < 40 -> "Aynı yerde aktarma, ${duration(l.seconds)}"
+                else -> (if (stop != null) "$stop durağına " else "") + "${duration(l.seconds)} yürü (${distance(l.meters.toDouble())})"
+            },
+            Modifier.padding(start = 12.dp),
+            color = sr.muted,
+        )
     }
     if (last) Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph(R.drawable.ic_place, null, tint = sr.coral)
@@ -323,11 +332,12 @@ private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> S
             else -> clock(nextRow.at)
         }
     } else {
-        val mins = epoch(l.from.time)?.let { ((it - nowMs) / 60_000L).coerceAtLeast(0L) }
+        val rawMins = epoch(l.from.time)?.let { (it - nowMs) / 60_000L }
         when {
-            mins == null -> clock(l.from.time)
-            mins < 1 -> "Şimdi"
-            mins < 60 -> "$mins dk"
+            rawMins == null -> clock(l.from.time)
+            rawMins < -2 -> clock(l.from.time)
+            rawMins < 1 -> "Şimdi"
+            rawMins < 60 -> "$rawMins dk"
             else -> clock(l.from.time)
         }
     }
@@ -349,12 +359,12 @@ private fun RideBlock(route: Route, index: Int, vm: AppViewModel, reach: () -> S
                         Glyph(R.drawable.ic_expand_more, null, Modifier.size(18.dp).rotate(if (arrivals) 180f else 0f), sr.cobalt)
                     }
                 }
-                if (l.alts.isNotEmpty() && !metrobus(l.lineId)) Text("Hangisi önce gelirse binebilirsiniz.", Modifier.padding(top = 4.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
-                if (arrivals && first && since != null) Text("Durağa vardığınızda gelecek araçlar", Modifier.padding(top = 6.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                if (l.alts.isNotEmpty() && !metrobus(l.lineId)) Text("Hangisi önce gelirse binebilirsin.", Modifier.padding(top = 4.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                if (arrivals && first && since != null) Text("Durağa vardığında gelecek araçlar", Modifier.padding(top = 6.dp), color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 if (arrivals) ArrivalListContent(l, got, failed, vm, Modifier.padding(top = 6.dp))
                 val n = l.stops.size + 1
                 Text("$n durak, ${if (l.approx) "yaklaşık " else ""}${duration(l.seconds)}" + if (l.stops.isEmpty()) "" else if (open) "  gizle" else "  durakları göster",
-                    Modifier.clip(RoundedCornerShape(8.dp)).then(if (l.stops.isEmpty()) Modifier else Modifier.clickable { open = !open }).heightIn(min = 36.dp).padding(top = 8.dp), color = if (l.stops.isEmpty()) sr.muted else sr.cobalt, style = MaterialTheme.typography.labelLarge)
+                    Modifier.clip(RoundedCornerShape(8.dp)).then(if (l.stops.isEmpty()) Modifier else Modifier.clickable { open = !open }).heightIn(min = 48.dp).padding(top = 12.dp), color = if (l.stops.isEmpty()) sr.muted else sr.cobalt, style = MaterialTheme.typography.labelLarge)
             }
         }
         if (open) l.stops.forEach { StripStop(it.name, c, first = false, last = false, note = clock(it.time)) }

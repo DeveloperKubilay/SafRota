@@ -194,6 +194,7 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         }
     }
 
+    var userMoved by remember { mutableStateOf(false) }
     var squares by remember { mutableStateOf(emptySet<Pair<Int, Int>>()) } // ekrandaki 1 km'lik kareler
     AndroidView(factory = {
         view.getMapAsync { m ->
@@ -238,9 +239,21 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
                 }
                 false
             }
-            m.addOnMapLongClickListener { at -> hold(at.latitude, at.longitude); true }
+            m.addOnMapLongClickListener { at ->
+                if (currentScreen is Screen.PickOnMap) {
+                    m.animateCamera(CameraUpdateFactory.newLatLng(at), 250)
+                    return@addOnMapLongClickListener true
+                }
+                hold(at.latitude, at.longitude)
+                true
+            }
             // Kullanıcı haritayı kendisi kaydırınca izleme bırakılır.
-            m.addOnCameraMoveStartedListener { if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) follow(null) }
+            m.addOnCameraMoveStartedListener {
+                if (it == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                    userMoved = true
+                    follow(null)
+                }
+            }
             m.addOnCameraIdleListener {
                 if (currentScreen is Screen.PickOnMap) {
                     m.cameraPosition.target?.let { centerIdle(it.latitude, it.longitude) }
@@ -282,10 +295,11 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     LaunchedEffect(map, s.city?.id, s.me != null) {
         val m = map ?: return@LaunchedEffect
         val c = s.city ?: return@LaunchedEffect
-        val me = s.me?.takeIf { meters(it.lat, it.lon, c.center[0], c.center[1]) < 60_000 }
+        val me = s.me?.takeIf { meters(it.lat, it.lon, c.center[0], c.center[1]) < 80_000 }
         val key = c.id + if (me != null) "+" else ""
-        if (placed == key || (placed != null && placed == c.id && s.screen != Screen.Home)) return@LaunchedEffect
+        if (placed == key || (placed != null && placed == c.id && (s.screen != Screen.Home || userMoved))) return@LaunchedEffect
         placed = key
+        userMoved = false
         m.setPadding(0, 0, 0, pad)
         val at = me?.let { LatLng(it.lat, it.lon) } ?: LatLng(c.center[0], c.center[1])
         m.moveCamera(CameraUpdateFactory.newLatLngZoom(at, if (me != null) 15.0 else if (c.id == "tcdd") 5.0 else 12.0))
@@ -327,14 +341,24 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
     // Yaklaşınca dükkânlar, okullar, kurumlar görünür; hat veya rota açıkken gizlenir.
     LaunchedEffect(style, squares, s.route, s.line?.id) {
         val focus = s.route != null || s.line != null
-        style?.takeIf { it.isFullyLoaded }?.getLayer(SHOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
-        if (focus || squares.isEmpty()) return@LaunchedEffect
+        val st = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        fun basePois(vis: String) {
+            for (id in listOf("poi_r1", "poi_r7", "poi_r20")) st.getLayer(id)?.setProperties(visibility(vis))
+        }
+        st.getLayer(SHOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
+        if (focus || squares.isEmpty()) {
+            basePois("visible")
+            return@LaunchedEffect
+        }
         delay(250) // harita hızlı kaydırılırken her kare sorulmasın
         val all = squares.flatMap { (y, x) -> shops(y, x) }
-        if (all.isEmpty()) return@LaunchedEffect
+        if (all.isEmpty()) {
+            basePois("visible")
+            return@LaunchedEffect
+        }
         source(SHOPS)?.setGeoJson(FeatureCollection.fromFeatures(all.mapIndexed { i, p -> point(p.lat, p.lon).apply { addStringProperty("name", p.name); addStringProperty("area", p.area); addNumberProperty("rank", i) } }))
         // Zemindeki küçük dükkân ve eski POI yazıları aynı yerleri ikinci kez veya güncel olmayan adla yazmasın.
-        for (id in listOf("poi_r1", "poi_r7", "poi_r20")) style?.takeIf { it.isFullyLoaded }?.getLayer(id)?.setProperties(visibility("none"))
+        basePois("none")
     }
 
     // Seçili durak, yer, başlangıç ve varış noktaları
@@ -403,14 +427,16 @@ fun TransitMap(s: UiState, locate: Int, bottom: Dp, onStop: (String) -> Unit, on
         // Bir hat veya rota açıkken diğerleri geri çekilir.
         val focus = lines.isNotEmpty()
         st.getLayer(NET)?.setProperties(lineOpacity(if (focus) 0.18f else 0.9f))
+        st.getLayer("$NET-edge")?.setProperties(lineOpacity(if (focus) 0.12f else 0.7f))
         st.getLayer("$NET-sea")?.setProperties(visibility(if (focus) "none" else "visible"))
         st.getLayer("sr-rail-stops")?.setProperties(circleOpacity(if (focus) 0f else 1f), circleStrokeOpacity(if (focus) 0f else 1f))
         st.getLayer(STOPS)?.setProperties(visibility(if (focus) "none" else "visible"))
         st.getLayer("sr-stop-names")?.setProperties(visibility(if (focus) "none" else "visible"))
     }
-    // Seçili hat veya rota için kamerayı sığdır (stil yenilenince kamerayı geri zıplatmaz).
+    // Seçili hat veya rota için kamerayı sığdır (stil yenilenince veya yürüyüş çizgisi gelince kamerayı geri zıplatmaz).
     val latestFollow by rememberUpdatedState(s.follow)
-    LaunchedEffect(map, s.line?.id, s.dir, s.route) {
+    val routeKey = s.route?.let { it.start to it.end }
+    LaunchedEffect(map, s.line?.id, s.dir, routeKey) {
         if (latestFollow != null) return@LaunchedEffect
         val all = withContext(Dispatchers.Default) {
             val pts = ArrayList<LatLng>()

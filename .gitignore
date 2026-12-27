@@ -13,5 +13,6 @@ local.properties
 *.iml
 .cxx/
 captures/
+scratch/
 .DS_Store
 Thumbs.db

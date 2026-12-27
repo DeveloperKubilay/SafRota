@@ -21,12 +21,12 @@ private val ALIAS = listOf(Regex("^(buyuk istanbul|istanbul|esenler|bayrampasa) 
 private val ADDRESS_NOISE = setOf(
     "no", "numara", "kat", "daire", "apt", "apartmani", "blok",
     "ic", "dis", "kapi", "bina", "d", "k", "sitesi", "site",
-    "mah", "mh", "mahalle", "mahallesi", "sok", "sk", "sokak", "sokagi",
+    "mah", "mh", "mahj", "mahl", "mahalle", "mahallesi", "sok", "sk", "sokak", "sokagi",
     "cad", "cd", "cadde", "caddesi", "bulvar", "blv", "bulvari",
 )
 private val HOUSE_NUM = Regex("^\\d+[a-z]?$")
 private val COMPOUND_NOISE = Regex("^(?:no|kat|daire|blok|k|d)\\d+[a-z]?$")
-private fun isAddressNoise(w: String) = w in ADDRESS_NOISE || HOUSE_NUM.matches(w) || COMPOUND_NOISE.matches(w) || (w.startsWith("mah") && w.length in 3..5)
+private fun isAddressNoise(w: String) = w in ADDRESS_NOISE || HOUSE_NUM.matches(w) || COMPOUND_NOISE.matches(w)
 /** Haritada gösterilmeyen türler. */
 private val HIDDEN = setOf("street", "neighbourhood", "building", "residential", "suburb", "quarter", "village", "town", "city", "hamlet", "locality", "islet", "island", "square", "water", "wood", "bay", "beach", "forest", "industrial", "commercial", "retail", "construction", "apartments", "house", "")
 
@@ -65,8 +65,8 @@ class Places(private val open: (String) -> InputStream?) {
     fun search(typed: String, here: LatLon, stops: List<Place> = emptyList()): List<Place> {
         val text = fold(typed.trim()).let { t -> ALIAS.firstOrNull { it.first.matches(t) }?.second ?: t }
         val rawWords = words(text).map { w -> STEM.replace(w, "$1").let { SAME[it] ?: it } }
-        val allWords = rawWords.filter { it.length > 1 || rawWords.size == 1 }.take(12)
-        if (allWords.isEmpty() || allWords[0].length < 2) return emptyList()
+        val allWords = rawWords.filter { it.length > 1 || it[0].isDigit() || rawWords.size == 1 }.take(12)
+        if (allWords.isEmpty() || (allWords[0].length < 2 && !allWords[0][0].isDigit())) return emptyList()
         val words = allWords.take(6)
         val first = searchWords(words, here, stops)
         if (first.isNotEmpty()) return first
@@ -79,6 +79,7 @@ class Places(private val open: (String) -> InputStream?) {
         if (pool.size >= 2) {
             for (drop in pool.indices.sortedBy { pool[it].length }) {
                 val subset = pool.filterIndexed { i, _ -> i != drop }
+                if (subset.size == 1 && subset[0].removeSuffix("ler").removeSuffix("lar") in KINDS) continue
                 if (subset.any { it.length >= 2 }) {
                     val found = searchWords(subset, here, stops)
                     if (found.isNotEmpty()) return found
@@ -90,11 +91,14 @@ class Places(private val open: (String) -> InputStream?) {
 
     private fun searchWords(words: List<String>, here: LatLon, stops: List<Place>): List<Place> {
         words.filter { it !in setOf("en", "yakin", "nobetci") }.singleOrNull()?.removeSuffix("ler")?.removeSuffix("lar")?.takeIf { it in KINDS }?.let { kind ->
+            var fallback = emptyList<Place>()
             for (ring in 1..2) {
                 val near = around(here, ring).flatMap { t -> val ok = t.types.map { kind in it.second }; (0 until t.size).filter { ok[t.type[it]] && (t.sure[it] == 0.toByte() || t.sure[it] >= 70) }.map { t to it } }
                     .map { (t, i) -> meters(here.lat, here.lon, t.lat[i] / 1e5, t.lon[i] / 1e5) to (t to i) }.sortedBy { it.first }.take(15).map { (_, p) -> p.first.place(p.second) }
                 if (near.size >= 5) return near
+                if (near.isNotEmpty()) fallback = near
             }
+            if (fallback.isNotEmpty()) return fallback
         }
         for (loose in listOf(false, true)) {
             val hits = ArrayList<Hit>()

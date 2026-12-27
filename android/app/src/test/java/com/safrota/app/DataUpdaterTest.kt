@@ -57,6 +57,14 @@ class DataUpdaterTest {
         extractZipSafely(zip, target)
     }
 
+    @Test(expected = IOException::class)
+    fun `bos zip reddedilir`() {
+        val target = temp.newFolder("cep_empty")
+        val zip = temp.newFile("empty.zip")
+        ZipOutputStream(zip.outputStream()).use { }
+        extractZipSafely(zip, target)
+    }
+
     @Test fun `invalidate sonrasi api yeni veriyi okur`() {
         var ver = 1
         fun gz(text: String) = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()

@@ -121,7 +121,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var nearbyFrom: Pair<LatLon, Long>? = null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { updater.cleanTemp() }
         start()
     }
 
@@ -129,8 +128,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cityJob?.cancel()
         cityJob = viewModelScope.launch {
             _state.update { it.copy(message = null, retry = false) }
+            updater.cleanTemp()
             val saved = _state.value.saved.city
-            try { useCities(api.cities()) } catch (e: CancellationException) { throw e } catch (e: Exception) { _state.update { it.copy(message = "Şehirler açılamadı. Uygulamayı yeniden kur.", retry = true) } }
+            try { useCities(api.cities()) } catch (e: CancellationException) { throw e } catch (_: Exception) { _state.update { it.copy(message = "Veriler açılamadı. Tekrar dene.", retry = true) } }
             _state.value.city?.let { loadCity(it) }
             if (saved == null && _state.value.city == null && _state.value.screen == Screen.Home) push(Screen.Cities)
         }
@@ -154,8 +154,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             loadCityData(city)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            _state.update { it.copy(message = "${city.name} açılamadı. Uygulamayı yeniden kur.", retry = true) }
+        } catch (_: Exception) {
+            _state.update { it.copy(message = "${city.name} verileri açılamadı. Tekrar dene.", retry = true) }
         }
         _state.update { it.copy(cityLoading = false) }
         refreshNearby()
@@ -228,13 +228,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun enter(s: Screen) {
+        if (s is Screen.Search && s.target == Target.ANY) return
         if (s !is Screen.Stop) _state.update { it.copy(stop = null, board = null) }
         if (s !is Screen.Line) { riding?.cancel(); _state.update { it.copy(line = null, vehicles = null, times = null, timesFailed = false) } }
         _state.update { it.copy(route = (s as? Screen.RouteView)?.route) }
         _state.update { it.copy(liveFailed = false, loading = false) }
         when (s) {
-            is Screen.Stop -> loadStop(s.id)
-            is Screen.Line -> loadLine(s)
+            is Screen.Stop -> if (_state.value.stop?.id != s.id) loadStop(s.id)
+            is Screen.Line -> if (_state.value.line?.id != s.id) loadLine(s)
             Screen.Home -> {
                 // Yeni arama her zaman bulunduğun yerden ve şimdi başlar.
                 _state.update { it.copy(from = null, to = null, time = null, arriveBy = false, plan = null, planError = null) }
@@ -277,8 +278,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (screen.aboard) _state.update { it.copy(ride = RidePick(boarding(d, dir), true)) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(trouble = reason(e)) }
+            } catch (_: Exception) {
+                _state.update { it.copy(trouble = "Hat verisi okunamadı.") }
             }
             _state.update { it.copy(loading = false) }
             val l = _state.value.line ?: return@launch
@@ -323,8 +324,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Konum ve yakındaki duraklar ----
 
-    fun startLocating() {
-        if (locating?.isActive == true || !locator.allowed()) return
+    fun startLocating(force: Boolean = false) {
+        if (!locator.allowed()) return
+        if (!force && locating?.isActive == true) return
+        locating?.cancel()
         locating = viewModelScope.launch {
             locator.updates(3_000).collect { l ->
                 val old = _state.value.me
@@ -435,7 +438,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (query.trim().length < 2) { _state.update { it.copy(found = emptyList(), finding = false, findFailed = false) }; return }
         finder = viewModelScope.launch {
             _state.update { it.copy(finding = true, findFailed = false) }
-            if (!immediate) delay(200)
+            if (!immediate) delay(350)
             val trimmed = query.trim()
             val near = _state.value.me?.takeIf { inCity(it) } ?: _state.value.city?.center?.let { LatLon(it[0], it[1]) } ?: LatLon(39.0, 35.0)
             val roundedNear = LatLon(Math.round(near.lat * 1000) / 1000.0, Math.round(near.lon * 1000) / 1000.0)
@@ -446,8 +449,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 api.searchLocal(cityId, trimmed, roundedNear)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(findFailed = true, trouble = reason(e), finding = false) }
+            } catch (_: Exception) {
+                _state.update { it.copy(findFailed = true, trouble = "Yer verisi okunamadı.", finding = false) }
                 return@launch
             }
             val needOnline = local.isEmpty() || shouldSearchOnline(trimmed)
@@ -527,9 +530,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val p = Place(if (home) "Seçtiğin ev konumu" else "Seçtiğin iş konumu", me.lat, me.lon, "pin")
             save { if (home) it.copy(home = p) else it.copy(work = p) }
             back()
-            // Adres sonradan gelir; kullanıcı bu arada başka yer seçtiyse dokunulmaz.
+            // Adres sonradan gelir; kullanıcı bu arada başka yer seçtiyse dokunulmaz. Ev/İş GPS koordinatı ağa gönderilmez.
             viewModelScope.launch {
-                val named = p.copy(name = runCatching { api.name(_state.value.city?.id.orEmpty(), me.lat, me.lon) }.getOrNull() ?: return@launch)
+                val named = p.copy(name = runCatching { api.name(_state.value.city?.id.orEmpty(), me.lat, me.lon, online = false) }.getOrNull() ?: return@launch)
                 save { if (home && it.home == p) it.copy(home = named) else if (!home && it.work == p) it.copy(work = named) else it }
             }
             return
@@ -570,7 +573,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(to = place) }; plan()
     }
     fun forgetVisit(place: Place) = save { s -> s.copy(visits = s.visits.filterNot { it.place == place }) }
-    fun startFrom(place: Place) { _state.update { it.copy(from = place) }; if (_state.value.to != null) plan() else push(Screen.Search(Target.TO)) }
+    fun startFrom(place: Place) {
+        val current = _state.value
+        val keepTo = current.screen == Screen.Plan && current.to != null && current.to != place
+        _state.update { it.copy(from = place, to = if (keepTo) it.to else null, plan = null, planError = null) }
+        if (keepTo) plan() else push(Screen.Search(Target.TO))
+    }
     fun swap() {
         if (_state.value.to == null || (_state.value.from == null && _state.value.me == null)) return
         _state.update { s -> s.copy(from = s.to, to = s.from ?: s.me?.let { Place("Bulunduğun yer", it.lat, it.lon, "me") }) }
@@ -605,8 +613,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(plan = p) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(planError = reason(e)) }
+            } catch (_: Exception) {
+                _state.update { it.copy(planError = "Rota hesaplanamadı.") }
             }
             _state.update { it.copy(loading = false) }
         }
@@ -653,7 +661,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val stops = l.dirs.getOrNull(s.dir)?.stops ?: return
         val from = s.ride?.from
         when {
-            from == null -> if (index == stops.lastIndex) say("Burası son durak. Buradan binmek için ters yönü seç.") else _state.update { it.copy(ride = RidePick(index, s.ride?.aboard == true)) }
+            from == null -> if (index == stops.lastIndex) say(if (l.dirs.size > 1) "Burası son durak. Buradan binmek için ters yönü seç." else "Burası son durak.") else _state.update { it.copy(ride = RidePick(index, s.ride?.aboard == true)) }
             index > from -> ride(l, s.dir, from, index)
             index < from -> {
                 val back = l.dirs.getOrNull(1 - s.dir)?.stops.orEmpty()
@@ -700,8 +708,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setVoice(on: Boolean) = save { it.copy(voice = on) }
     fun setMapLook(look: String) = save { it.copy(mapLook = look) }
     fun download(provinceId: String) { viewModelScope.launch { offline.download(provinceId) } }
+    fun cancelOffline(id: String) = offline.cancelDownload(id)
     fun deleteOffline(id: String) = offline.delete(id)
     fun clearPlaces() = save { it.copy(home = null, work = null, recents = emptyList(), visits = emptyList()) }
+
+    override fun onCleared() {
+        offline.close()
+        super.onCleared()
+    }
 
     fun say(text: String?) = _state.update { it.copy(message = text, retry = false) }
 

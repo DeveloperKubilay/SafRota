@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -46,6 +47,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,9 +96,9 @@ private fun App(vm: AppViewModel = viewModel()) {
         need = vm.locator.need()
         if (granted.values.none { it }) denied("Konum kapalı kaldı. Açmak için: İzinler, Konum, Uygulamayı kullanırken izin ver.")
         else {
-            vm.startLocating()
+            vm.startLocating(force = true)
             if (granted[Manifest.permission.ACCESS_FINE_LOCATION] != true) denied("Yalnız yaklaşık konum açık. Tam konum için: İzinler, Konum, Tam konumu kullan.")
-            else if (!vm.locator.enabled()) context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            else if (!vm.locator.enabled()) runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
             locate++
         }
     }
@@ -107,8 +109,8 @@ private fun App(vm: AppViewModel = viewModel()) {
         val exact = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!exact) denied("İnme uyarısı için tam konum izni gerekiyor. Yaklaşık konum durakları ayırt edemez.")
         else if (r != null) {
-            JourneyService.start(context, r, r.aboard); vm.startLocating()
-            if (!vm.locator.enabled()) context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            JourneyService.start(context, r, r.aboard); vm.startLocating(force = true)
+            if (!vm.locator.enabled()) runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
             else if (!JourneyService.alertsVisible(context)) vm.say("Bildirimler kapalı: inme uyarısını göremezsin. Telefon ayarlarından SafRota bildirimlerini aç.")
         }
     }
@@ -158,11 +160,20 @@ private fun App(vm: AppViewModel = viewModel()) {
     val baseScreen = s.stack.lastOrNull { it !is Screen.Search && it !in setOf(Screen.Plan, Screen.Cities, Screen.Settings, Screen.Notices) } ?: Screen.Home
     val sheetKey: Any = when (baseScreen) {
         is Screen.PlaceView -> Triple("place", baseScreen.place.lat, baseScreen.place.lon)
+        is Screen.RouteView -> Triple("route", baseScreen.route.start, baseScreen.route.end)
         else -> baseScreen
     }
     var pickingLook by remember { mutableStateOf(false) }
 
     val covered = s.screen is Screen.Search || s.screen in setOf(Screen.Plan, Screen.Cities, Screen.Settings, Screen.Notices)
+    val mapDark = when (s.saved.mapLook) { "light" -> false; "dark", "satellite" -> true; else -> sr.dark }
+    val statusDark = if (covered) sr.dark else mapDark
+    SideEffect {
+        (context as? ComponentActivity)?.enableEdgeToEdge(
+            statusBarStyle = if (statusDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val collapsedDp = minOf(98.dp + navBarBottom, maxHeight * 0.45f)
         val expandedDp = maxOf(collapsedDp, when (baseScreen) {
@@ -267,15 +278,17 @@ private fun App(vm: AppViewModel = viewModel()) {
             TransitMap(s, locate, settledBottomDp, { vm.push(Screen.Stop(it)) }, { id -> if (id != null || vm.state.value.follow != null) vm.follow(id) }, vm::mapLongPress, Modifier.fillMaxSize(), vm.offline, vm::shops, { vm.push(Screen.PlaceView(it)) }, onCenterIdle = vm::updatePickCenter)
             if (s.screen is Screen.PickOnMap) {
                 Box(Modifier.fillMaxSize().padding(bottom = mapBottomDp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(8.dp).background(sr.ink.copy(alpha = 0.35f), CircleShape))
+                    Box(Modifier.size(10.dp).background(androidx.compose.ui.graphics.Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(6.dp).background(sr.coral, CircleShape))
+                    }
                     Glyph(R.drawable.ic_place, null, Modifier.size(44.dp).offset(y = (-20).dp), tint = sr.coral)
                 }
             }
             Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (s.screen != Screen.Home) RoundButton(R.drawable.ic_arrow_back, "Geri") { vm.back() }
-                else Surface({ vm.push(Screen.Cities) }, shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
+                else Surface({ vm.push(Screen.Cities) }, Modifier.weight(1f, fill = false), shape = CircleShape, color = sr.surface, contentColor = sr.ink, shadowElevation = 3.dp) {
                     Row(Modifier.heightIn(min = 48.dp).padding(start = 18.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.city?.name ?: "Şehir seç", style = MaterialTheme.typography.titleMedium)
+                        Text(s.city?.name ?: "Şehir seç", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         Glyph(R.drawable.ic_expand_more, "Şehri değiştir", Modifier.padding(start = 2.dp))
                     }
                 }
@@ -373,7 +386,7 @@ private fun App(vm: AppViewModel = viewModel()) {
                         Box(Modifier.size(38.dp, 4.dp).background(sr.line, CircleShape))
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when (val screen = s.screen) {
+                        when (val screen = baseScreen) {
                             is Screen.Stop -> StopSheet(s, vm)
                             is Screen.Line -> LineSheet(s, vm)
                             is Screen.PlaceView -> PlaceSheet(screen.place, vm)

@@ -16,7 +16,7 @@ internal const val BEND = 1.3 // sokaklar kuş uçuşundan bu kadar uzundur
 
 /** Sıkıştırılmış veri dosyası: değişken uzunlukta sayılar ve utf8 yazılar. */
 class Bytes(file: InputStream, mark: String) {
-    private val b = GZIPInputStream(file).use { it.readBytes() }
+    private val b = file.use { GZIPInputStream(it).use { g -> g.readBytes() } }
     private var i = 3
     init { require(b.size > 3 && String(b, 0, 3, Charsets.US_ASCII) == mark) { "Veri dosyası tanınmadı" } }
     fun n(): Int { var v = 0; var s = 0; while (true) { val x = b[i++].toInt(); v = v or ((x and 127) shl s); if (x >= 0) return v; s += 7 } }
@@ -169,7 +169,7 @@ class Cep(file: InputStream) {
             time: Int,
             rounds: Int,
             excludeLines: Set<Int> = emptySet(),
-            railAtSecond: Boolean = false,
+            railRound: Int = 0,
         ) {
             best.fill(NONE); used = 0; goal.fill(NONE); cost[0].fill(NONE)
             var end = NONE
@@ -186,7 +186,7 @@ class Cep(file: InputStream) {
                         val p = c[x]; val i = c[x + 1]
                         val lineIdx = patterns[p].line
                         if (lineIdx in excludeLines) continue
-                        if (railAtSecond && k == 2 && lines[lineIdx].mode == "bus") continue
+                        if (railRound > 0 && k == railRound && lines[lineIdx].mode == "bus") continue
                         if (first[p] < 0) { queue.add(p); first[p] = i } else if (if (forward) i < first[p] else i > first[p]) first[p] = i
                     }
                 }
@@ -277,12 +277,12 @@ class Cep(file: InputStream) {
                 if (if (arriveBy) t < t0 - 5400 else t > t0 + 5400) break
                 val one = if (arriveBy) back else ahead; val two = if (arriveBy) ahead else back
                 val o = if (arriveBy) z else a; val d = if (arriveBy) a else z
-                one.run(o, d, t, ROUNDS, excludeLines, railAtSecond)
+                one.run(o, d, t, ROUNDS, excludeLines, if (railAtSecond && !arriveBy) 2 else 0)
                 val goals = (1..ROUNDS).filter { one.goal[it] != NONE }.map { it to if (arriveBy) -one.goal[it] else one.goal[it] }
                 if (goals.isEmpty()) break
                 val fresh = ArrayList<Trip>()
                 for ((k, at) in goals) if (asked.add(k to at)) {
-                    two.run(d, o, at, k, excludeLines, railAtSecond)
+                    two.run(d, o, at, k, excludeLines, if (railAtSecond && k >= 2) (if (arriveBy) 2 else k - 1) else 0)
                     // Az aktarmalı olan, istenen saatten önce çıkmayı gerektirebilir; o seçenek değildir.
                     for (r in 1..k) if (two.goal[r] != NONE) two.trip(r, d, o).takeIf { if (arriveBy) it.arrive <= t0 else it.leave >= t0 }?.let { fresh.add(it) }
                 }

@@ -24,8 +24,8 @@ class Locator(private val context: Context) {
 
     /** Konum neden kullanılamıyor; her şey yolundaysa null. */
     fun need(): String? = when {
-        !allowed() -> "Konum izni verilmedi. Yakındaki durakları ve inme uyarılarını kullanmak için izin verin."
-        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED -> "Yalnızca yaklaşık konum açık. İneceğiniz durağı algılamak için tam konum gerekiyor."
+        !allowed() -> "Konum izni verilmedi. Yakındaki durakları ve inme uyarılarını kullanmak için izin ver."
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED -> "Yalnızca yaklaşık konum açık. İneceğin durağı algılamak için tam konum gerekiyor."
         !enabled() -> "Konum servisi kapalı."
         else -> null
     }

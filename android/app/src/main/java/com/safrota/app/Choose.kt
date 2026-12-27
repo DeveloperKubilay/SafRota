@@ -84,7 +84,11 @@ fun curate(routes: List<Route>, arriveBy: Boolean = false, limit: Int = 6): List
             if (cost(r) - best <= 1500 && seenCombo.add(firstLine(r) to hasRail(r))) diverse.add(r)
         }
     }
-    list = diverse.distinct().sortedBy(::discomfort).take(limit)
+    list = diverse.distinct().sortedBy(::discomfort).take(limit).let { top ->
+        if (top.isNotEmpty() && diverse.any(::hasRail) && top.none(::hasRail)) {
+            top.dropLast(1) + diverse.filter(::hasRail).minBy(::discomfort)
+        } else top
+    }
     val why = List(list.size) { ArrayList<String>() }
     fun mark(label: String, value: (Route) -> Long) {
         val min = list.minOf(value); val won = list.indices.filter { value(list[it]) == min }
@@ -123,9 +127,12 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
             val a = if (arriveBy) cep.second(time) - s else cep.second(time)
             routeOf(listOf(Leg("walk", meters = (s * PACE).roundToInt(), seconds = s, from = LegStop(null, "START", from.lat, from.lon, cep.iso(a)), to = LegStop(null, "END", to.lat, to.lon, cep.iso(a + s)))))
         }
-        var routes = curate(cep.trips(from, to, time, arriveBy, limit, near?.let { cep.measured(it) }, far?.let { cep.measured(it) }).map { trimEnds(route(it, from, to), from, to) }.filter { !arriveBy || t(it.start) * 1000 > now() - 60_000 }, arriveBy)
-        // Yürümekten çok daha uzun süren dolambaçlı seçenek gösterilmez.
-        if (foot != null) routes = routes.filter { it.seconds < foot.seconds * 1.4 + 300 }
+        val candidates = cep.trips(from, to, time, arriveBy, limit, near?.let { cep.measured(it) }, far?.let { cep.measured(it) })
+            .map { trimEnds(route(it, from, to), from, to) }
+            .filter { !arriveBy || t(it.start) * 1000 > now() - 60_000 }
+            // Yürümekten çok daha uzun süren dolambaçlı seçenek gösterilmez.
+            .let { list -> if (foot != null) list.filter { it.seconds < foot.seconds * 1.4 + 300 } else list }
+        var routes = curate(candidates, arriveBy)
         routes = routes.map { r -> r.copy(legs = r.legs.map { l -> if (l.isRide) l.copy(alts = alternatives(l.from.id!!, l.to.id!!, l.lineId!!)) else l }) }
         return Plan(routes, foot, foot != null && (routes.isEmpty() || foot.seconds <= routes[0].seconds))
     }
@@ -219,6 +226,7 @@ class Local(val cep: Cep, private val now: () -> Long = System::currentTimeMilli
     /** Hattın bugünkü kalkışları. Servis günü 03:00'te başlar. */
     fun times(l: LineDetail, dir: Int): Times? {
         val d = l.dirs.getOrNull(dir) ?: return null
+        if (d.stops.isEmpty()) return Times(emptyList(), l.approx)
         val now = cep.second(now()); val start = Math.floorDiv(now - 3 * 3600, 86_400) * 86_400 + 3 * 3600
         fun from(i: Int): List<String> {
             val s = cep.index[d.stops[i].id] ?: return emptyList()

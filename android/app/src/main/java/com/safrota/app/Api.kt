@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,7 +83,7 @@ class Api(
         streets.clear()
     }
 
-    private fun read(name: String): String = GZIPInputStream(open("$name.z") ?: throw IOException("$name yok")).bufferedReader().use { it.readText() }
+    private fun read(name: String): String = (open("$name.z") ?: throw IOException("$name yok")).use { GZIPInputStream(it).bufferedReader().use { r -> r.readText() } }
     private suspend inline fun <reified T> load(name: String): T = withContext(Dispatchers.Default) { AppJson.decodeFromString<T>(read(name)) }
 
     suspend fun cities(): List<City> = load<Cities>("cities").cities
@@ -208,8 +209,8 @@ class Api(
     }
     /** Haritaya yaklaşınca görünen dükkânlar; [y] ve [x] derecenin yüzde biri. */
     suspend fun shops(y: Int, x: Int): List<Place> = withContext(Dispatchers.Default) { places.square(y, x) }
-    suspend fun name(city: String, lat: Double, lon: Double): String? = withContext(Dispatchers.Default) {
-        val resolved = try { reverseGeocode(lat, lon) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    suspend fun name(city: String, lat: Double, lon: Double, online: Boolean = true): String? = withContext(Dispatchers.Default) {
+        val resolved = if (!online) null else try { reverseGeocode(lat, lon) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         resolved?.takeIf { it.isNotBlank() } ?: places.name(lat, lon) ?: trips(city).nearest(lat, lon)
     }
 
@@ -221,13 +222,14 @@ class Api(
 }
 
 private val ADDR_NO_PREFIX = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(?=\\d)", RegexOption.IGNORE_CASE)
-private val ADDR_MAH_PREFIX = Regex("\\bmah\\w{0,2}\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
+private val ADDR_MAH_PREFIX = Regex("\\b(?:mah\\.?|mh\\.?|mahj\\.?|mahl\\.?)(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val ADDR_CAD_PREFIX = Regex("\\b(?:cad|cd)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val ADDR_SOK_PREFIX = Regex("\\b(?:sok|sk)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val ADDR_BLV_PREFIX = Regex("\\bblv\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val SLASH_HOUSE_NUM = Regex("(\\d+)\\s*/\\s*[A-Za-z0-9]+")
-private val INDOOR_NOISE = Regex("\\b(?:kat|k\\.?|daire|d\\.?|ic\\s*kapi|iç\\s*kapı|blok)\\s*:?\\s*(?:\\d+[A-Za-z]?|[A-Za-z])\\b", RegexOption.IGNORE_CASE)
+private val INDOOR_NOISE = Regex("(?:\\b(?:kat|daire|ic\\s*kapi|iç\\s*kapı)\\s*:?\\s*-?\\d+[A-Za-z]?|\\b[kd]\\s*[:.]\\s*-?\\d+[A-Za-z]?|\\b\\d{1,2}\\.\\s*kat\\b|\\b[A-Za-z]\\s+blok\\b|\\bblok\\s*:?\\s*(?:\\d+[A-Za-z]?|[A-Za-z])\\b)", RegexOption.IGNORE_CASE)
 private val POSTAL_CODE = Regex("\\b\\d{5}\\b")
+private val ORDINAL_OR_STREET_NUM = Regex("(?:\\b\\d{1,4}\\.\\s*(?:levent|kordon|köprü|kopru|yıl|yil|sanayi|kısım|kisim|etap|sokak|sokagi|sokağı|sok\\.?|cadde|caddesi|cad\\.?|cd\\.?|bulvar|bulvari|bulvarı|blv\\.?)|\\b\\d{3,4}\\s+(?:sokak|sokagi|sokağı|sok\\.?|sk\\.?|cadde|caddesi|cad\\.?|cd\\.?)|\\b15\\s*temmuz\\b|\\b19\\s*may[ıi]s\\b|\\b29\\s*ekim\\b|\\b23\\s*nisan\\b|\\b30\\s*a[ğg]ustos\\b|\\b18\\s*mart\\b|\\b9\\s*eyl[üu]l\\b)", RegexOption.IGNORE_CASE)
 private val EXPLICIT_HOUSE_NUM = Regex("\\b(?:no\\.?|numara|kap[ıi]\\s*no\\.?)\\s*:?\\s*(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b", RegexOption.IGNORE_CASE)
 private val STANDALONE_HOUSE_NUM = Regex("\\b(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b")
 private val STREET_SUFFIX = Regex("\\b(?:caddesi|sokağı|sokagi|bulvarı|bulvari|yolu|meydanı|meydani|cad\\.?|sok\\.?)\\b", RegexOption.IGNORE_CASE)
@@ -237,16 +239,22 @@ private val NEARBY_CATEGORY_KEYS = setOf(
     "restoran", "banka", "bakkal", "cami", "park", "otopark", "kuafor", "berber", "benzinlik", "kargo",
 )
 
-internal fun looksLikeAddress(q: String): Boolean {
-    val t = q.trim()
-    return t.length >= 4 && t.any { it.isDigit() } && t.any { it.isLetter() }
+internal fun withinSearchArea(lat: Double, lon: Double, near: LatLon, bounds: List<Double>?): Boolean {
+    if (bounds != null && bounds.size == 4) {
+        val inBounds = lat in (bounds[0] - 0.25)..(bounds[2] + 0.25) && lon in (bounds[1] - 0.25)..(bounds[3] + 0.25)
+        return inBounds || meters(near.lat, near.lon, lat, lon) <= 80_000.0
+    }
+    return lat in 35.5..42.5 && lon in 25.5..45.2
 }
 
+internal fun looksLikeAddress(q: String): Boolean = extractHouseNumber(q) != null
+
 internal fun extractHouseNumber(q: String): String? {
-    if (!looksLikeAddress(q)) return null
-    val match = EXPLICIT_HOUSE_NUM.find(q) ?: run {
-        val withoutIndoor = POSTAL_CODE.replace(INDOOR_NOISE.replace(q, " "), " ")
-        STANDALONE_HOUSE_NUM.find(withoutIndoor)
+    val t = q.trim()
+    if (t.length < 4 || !t.any { it.isDigit() } || !t.any { it.isLetter() }) return null
+    val match = EXPLICIT_HOUSE_NUM.find(t) ?: run {
+        val cleaned = ORDINAL_OR_STREET_NUM.replace(POSTAL_CODE.replace(INDOOR_NOISE.replace(t, " "), " "), " ")
+        STANDALONE_HOUSE_NUM.findAll(cleaned).lastOrNull()
     } ?: return null
     return match.groupValues[1]
         .replace(Regex("\\s*/\\s*"), "/")
@@ -260,12 +268,15 @@ internal fun expandAddressQueries(q: String, local: List<Place>): List<String> {
     val fromLocal = local
         .filter { it.kind == "street" || STREET_SUFFIX.containsMatchIn(it.name) }
         .distinctBy { fold(it.name) to fold(it.area) }
-        .take(2)
+        .take(1)
         .map { st -> listOfNotNull("${st.name} No:$num", st.area.takeIf { it.isNotBlank() }).joinToString(", ") }
     if (fromLocal.isNotEmpty()) return fromLocal
     val stripped = POSTAL_CODE.replace(INDOOR_NOISE.replace(q, " "), " ")
+    val numPattern = num.split('/').joinToString("\\s*/\\s*") { part ->
+        part.split('-').joinToString("\\s*-\\s*") { Regex.escape(it) }
+    }
     val withoutNum = EXPLICIT_HOUSE_NUM.replace(stripped, " ").let { s ->
-        if (s != stripped) s else s.replaceFirst(Regex("\\b${Regex.escape(num)}\\b"), " ")
+        if (s != stripped) s else s.replaceFirst(Regex("\\b$numPattern\\b"), " ")
     }
     val reorderedBase = normalizeTurkishAddress(withoutNum)
     if (reorderedBase.count { it.isLetter() } < 3) return emptyList()
@@ -310,13 +321,23 @@ internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Plac
     if (remote.isEmpty()) return local.take(limit)
     if (local.isEmpty()) return remote.take(limit)
     val deduped = ArrayList<Place>(remote.size + local.size)
-    for (p in remote + local) {
+    val localOrder = HashMap<Place, Int>()
+    for ((idx, p) in local.withIndex()) {
+        deduped.add(p)
+        localOrder[p] = idx
+    }
+    for (p in remote) {
         val dupIdx = deduped.indexOfFirst { fold(it.name) == fold(p.name) && meters(it.lat, it.lon, p.lat, p.lon) < 120.0 }
         if (dupIdx < 0) deduped.add(p)
-        else if (p.area.length > deduped[dupIdx].area.length) deduped[dupIdx] = p
+        else if (looksLikeAddress(q) && "no:" in fold(p.name) && "no:" !in fold(deduped[dupIdx].name)) deduped[dupIdx] = p
+        else if (p.area.length > deduped[dupIdx].area.length) {
+            val prevIdx = localOrder[deduped[dupIdx]]
+            deduped[dupIdx] = p
+            if (prevIdx != null) localOrder[p] = prevIdx
+        }
     }
     if (looksLikeAddress(q)) {
-        val numBase = extractHouseNumber(q)?.substringBefore("/")
+        val numBase = extractHouseNumber(q)?.substringBefore("/")?.substringBefore("-")
         val exactNumRegex = numBase?.let { Regex("\\bno:\\s*${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
         return deduped.sortedWith(
             compareBy<Place>(
@@ -335,17 +356,26 @@ internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Plac
     }
     val qFold = fold(q.trim())
     val qWords = qFold.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 2 }
+    fun wordTier(p: Place): Int {
+        val nameFold = fold(p.name)
+        val combined = "$nameFold ${fold(p.area)}"
+        return when {
+            qWords.isNotEmpty() && qWords.all { it in nameFold } -> 0
+            qWords.isNotEmpty() && qWords.all { it in combined } -> 1
+            else -> 2
+        }
+    }
+    // Preserve Places.kt's smart ranking when local already has strong full-word matches.
+    val localHasStrong = local.isNotEmpty() && wordTier(local.first()) == 0
+    if (localHasStrong) {
+        val remoteFull = deduped.filter { it !in localOrder && wordTier(it) == 0 }
+        val localItems = deduped.filter { it in localOrder }.sortedBy { localOrder[it] ?: Int.MAX_VALUE }
+        val remoteRest = deduped.filter { it !in localOrder && wordTier(it) > 0 }
+        return (localItems + remoteFull + remoteRest).take(limit)
+    }
     return deduped.sortedWith(
         compareBy<Place>(
-            { p ->
-                val nameFold = fold(p.name)
-                val combined = "$nameFold ${fold(p.area)}"
-                when {
-                    qWords.isNotEmpty() && qWords.all { it in nameFold } -> 0
-                    qWords.isNotEmpty() && qWords.all { it in combined } -> 1
-                    else -> 2
-                }
-            },
+            { wordTier(it) },
             { p ->
                 val nameFold = fold(p.name)
                 when {
@@ -354,12 +384,13 @@ internal fun mergeSearchResults(q: String, remote: List<Place>, local: List<Plac
                     else -> 2
                 }
             },
+            { p -> localOrder[p] ?: Int.MAX_VALUE },
             { p -> meters(near.lat, near.lon, p.lat, p.lon) / 1000.0 },
         ),
     ).take(limit)
 }
 
-internal fun parsePhoton(json: String, near: LatLon): List<Place> {
+internal fun parsePhoton(json: String, near: LatLon, bounds: List<Double>? = null): List<Place> {
     val root = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return emptyList()
     val features = root["features"] as? JsonArray ?: return emptyList()
     val out = ArrayList<Place>(6)
@@ -372,7 +403,7 @@ internal fun parsePhoton(json: String, near: LatLon): List<Place> {
         val lat = (coords[1] as? JsonPrimitive)?.doubleOrNull ?: continue
         val cc = (props["countrycode"] as? JsonPrimitive)?.contentOrNull
         if (cc != null && !cc.equals("TR", ignoreCase = true)) continue
-        if (meters(near.lat, near.lon, lat, lon) > 80_000.0) continue
+        if (!withinSearchArea(lat, lon, near, bounds)) continue
         fun str(key: String) = (props[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val name = str("name")
         val street = str("street")
@@ -492,7 +523,7 @@ private suspend fun systemGeocode(context: Context, q: String, near: LatLon, bou
     for (a in addresses) {
         if (!a.hasLatitude() || !a.hasLongitude()) continue
         if (a.countryCode != null && !a.countryCode.equals("TR", ignoreCase = true)) continue
-        if (meters(near.lat, near.lon, a.latitude, a.longitude) > 80_000.0) continue
+        if (!withinSearchArea(a.latitude, a.longitude, near, bounds)) continue
         val p = formatGeocodedAddress(
             a.thoroughfare,
             a.subThoroughfare,
@@ -554,7 +585,7 @@ private suspend fun systemReverseGeocode(context: Context, lat: Double, lon: Dou
     )?.name
 }
 
-private fun fetchPhoton(query: String, near: LatLon, bboxParam: String): List<Place> {
+private fun fetchPhoton(query: String, near: LatLon, bounds: List<Double>?, bboxParam: String): List<Place> {
     val encoded = URLEncoder.encode(query, "UTF-8")
     val url = "https://photon.komoot.io/api?q=$encoded&lat=${near.lat}&lon=${near.lon}&limit=8$bboxParam"
     return try {
@@ -565,7 +596,7 @@ private fun fetchPhoton(query: String, near: LatLon, bboxParam: String): List<Pl
         }
         try {
             if (c.responseCode !in 200..299) emptyList()
-            else parsePhoton(c.inputStream.bufferedReader().use { it.readText() }, near)
+            else parsePhoton(c.inputStream.bufferedReader().use { it.readText() }, near, bounds)
         } finally {
             c.disconnect()
         }
@@ -579,10 +610,10 @@ private fun fetchPhoton(query: String, near: LatLon, bboxParam: String): List<Pl
 private suspend fun photonSearch(q: String, near: LatLon, bounds: List<Double>? = null): List<Place> = withContext(Dispatchers.IO) {
     val cleaned = normalizeTurkishAddress(ADDR_NO_PREFIX.replace(q.trim(), ""))
     val bboxParam = bounds?.takeIf { it.size == 4 }?.let { "&bbox=${it[1] - 0.05},${it[0] - 0.05},${it[3] + 0.05},${it[2] + 0.05}" }.orEmpty()
-    val first = fetchPhoton(cleaned, near, bboxParam)
+    val first = fetchPhoton(cleaned, near, bounds, bboxParam)
     if (first.isNotEmpty()) return@withContext first
-    if (SLASH_HOUSE_NUM.containsMatchIn(cleaned)) {
-        return@withContext fetchPhoton(SLASH_HOUSE_NUM.replace(cleaned, "$1"), near, bboxParam)
+    if (coroutineContext.isActive && SLASH_HOUSE_NUM.containsMatchIn(cleaned)) {
+        return@withContext fetchPhoton(SLASH_HOUSE_NUM.replace(cleaned, "$1"), near, bounds, bboxParam)
     }
     emptyList()
 }

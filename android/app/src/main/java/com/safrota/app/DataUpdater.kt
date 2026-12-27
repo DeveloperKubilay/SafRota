@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -17,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.coroutineContext
 
 internal const val DATA_BASE_URL = "https://raw.githubusercontent.com/DeveloperKubilay/SafRota/server"
 const val BUNDLED_DATA_VERSION = 20261225L
@@ -57,23 +59,37 @@ internal fun extractZipSafely(zipFile: File, targetDir: File) {
     stage.mkdirs()
     val canonicalStage = stage.canonicalPath + File.separator
     val stagedFiles = ArrayList<Pair<String, File>>()
+    var totalBytes = 0L
+    val maxEntries = 5_000
+    val maxBytes = 500L * 1024 * 1024
     try {
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
+                    if (stagedFiles.size >= maxEntries) throw IOException("Arşiv çok fazla dosya içeriyor.")
                     val out = File(stage, entry.name)
                     if (!out.canonicalPath.startsWith(canonicalStage)) {
                         throw IOException("Geçersiz arşiv yolu: ${entry.name}")
                     }
                     (out.parentFile ?: stage).mkdirs()
-                    out.outputStream().buffered().use { zis.copyTo(it) }
+                    out.outputStream().buffered().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = zis.read(buf)
+                            if (n < 0) break
+                            totalBytes += n
+                            if (totalBytes > maxBytes) throw IOException("Arşiv boyut sınırını aştı.")
+                            output.write(buf, 0, n)
+                        }
+                    }
                     stagedFiles.add(entry.name to out)
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
+        if (stagedFiles.isEmpty()) throw IOException("Boş veri paketi.")
         val canonicalTarget = targetDir.canonicalPath + File.separator
         for ((relName, staged) in stagedFiles) {
             val dest = File(targetDir, relName)
@@ -116,10 +132,21 @@ class DataUpdater(private val context: Context) {
             runCatching {
                 val prevBundled = prefs.getLong("bundled_v", 0L)
                 if (prevBundled < BUNDLED_DATA_VERSION) {
+                    val stalePacks = prefs.all.filter { (k, v) -> k.startsWith("v_") && (v as? Long ?: 0L) <= BUNDLED_DATA_VERSION }.keys.map { it.removePrefix("v_") }
                     val hasNewer = prefs.all.any { (k, v) -> k.startsWith("v_") && (v as? Long ?: 0L) > BUNDLED_DATA_VERSION }
-                    if (!hasNewer && cepDir.isDirectory) cepDir.deleteRecursively()
+                    if (!hasNewer && cepDir.isDirectory) {
+                        cepDir.deleteRecursively()
+                    } else if (cepDir.isDirectory) {
+                        for (pack in stalePacks) {
+                            when (pack) {
+                                "cities" -> File(cepDir, "cities.z").delete()
+                                "yer", "yol" -> File(cepDir, pack).deleteRecursively()
+                                else -> cepDir.listFiles { f -> f.isFile && (f.name == "$pack.cep" || f.name.startsWith("${pack}_")) }?.forEach { it.delete() }
+                            }
+                        }
+                    }
                     val ed = prefs.edit().putLong("bundled_v", BUNDLED_DATA_VERSION)
-                    prefs.all.forEach { (k, v) -> if (k.startsWith("v_") && (v as? Long ?: 0L) < BUNDLED_DATA_VERSION) ed.remove(k) }
+                    stalePacks.forEach { ed.remove("v_$it") }
                     ed.apply()
                 }
                 if (cepDir.isDirectory) {
@@ -211,6 +238,7 @@ class DataUpdater(private val context: Context) {
                             tmpZip.outputStream().buffered().use { output ->
                                 val buf = ByteArray(16 * 1024)
                                 while (true) {
+                                    if (!coroutineContext.isActive) throw CancellationException()
                                     val n = input.read(buf)
                                     if (n < 0) break
                                     digest.update(buf, 0, n)
@@ -221,11 +249,10 @@ class DataUpdater(private val context: Context) {
                     } finally {
                         c.disconnect()
                     }
-                    if (info.sha256.isNotBlank()) {
-                        val actual = digest.digest().toHex()
-                        if (!actual.equals(info.sha256.trim(), ignoreCase = true)) {
-                            throw IOException("Doğrulama başarısız")
-                        }
+                    if (info.sha256.isBlank()) throw IOException("Doğrulama kodu eksik.")
+                    val actual = digest.digest().toHex()
+                    if (!actual.equals(info.sha256.trim(), ignoreCase = true)) {
+                        throw IOException("Doğrulama başarısız")
                     }
                     extractZipSafely(tmpZip, cepDir)
                     prefs.edit().putLong("v_$pack", info.v).apply()

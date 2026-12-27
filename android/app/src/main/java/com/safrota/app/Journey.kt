@@ -2,6 +2,11 @@ package com.safrota.app
 
 import kotlin.math.max
 
+internal fun stopPlain(name: String): String {
+    val f = fold(name).trim()
+    return if (f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("iskelesi") || f.endsWith("terminali") || f.endsWith("otogari")) name else "$name durağı"
+}
+
 /** Kullanıcıya bir kez söylenecek uyarı. */
 data class Alert(val title: String, val text: String, val urgent: Boolean)
 
@@ -280,11 +285,6 @@ class Journey(private val route: Route, private val started: Long = 0L, aboard: 
     }
 
     private fun onBoard(r: Ride, along: Double) = along > r.along.getOrElse(1) { r.track.length } * 0.5 || along > 400
-
-    private fun stopPlain(name: String): String {
-        val f = fold(name).trim()
-        return if (f.endsWith("duragi") || f.endsWith("istasyonu") || f.endsWith("iskelesi") || f.endsWith("terminali") || f.endsWith("otogari")) name else "$name durağı"
-    }
 
     private fun move(ride: Ride, along: Double, now: Long, estimated: Boolean): List<Alert> {
         progress = along

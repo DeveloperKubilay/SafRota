@@ -37,7 +37,7 @@ fun Modifier.page() = fillMaxSize().background(sr.surface).pointerInput(Unit) {}
 
 @Composable
 private fun Page(title: String, onBack: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.page().statusBarsPadding()) {
+    Column(Modifier.page().statusBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (onBack == null) 20.dp else 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onBack) { Glyph(R.drawable.ic_arrow_back, "Geri") }
             Text(title, style = MaterialTheme.typography.titleLarge)
@@ -208,6 +208,8 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
     val mapCatalog by vm.offline.catalog.collectAsStateWithLifecycle()
     val dataUpdate by vm.updater.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.offline.loadCatalog() }
+    var showAllProvinces by rememberSaveable { mutableStateOf(false) }
+    var provinceQuery by rememberSaveable { mutableStateOf("") }
     Page("Ayarlar", { vm.back() }) {
         LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
             item { SectionTitle("Ev ve iş", Modifier.padding(top = 0.dp)) }
@@ -220,33 +222,34 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 provinceOf(s.city?.id)?.let(::add)
             }
             val pinned = vm.offline.provinces.filter { it.id in pinnedIds }
-            items(pinned, key = { "pin_${it.id}" }) { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.deleteOffline(p.id) }) }
+            items(pinned, key = { "pin_${it.id}" }) { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.cancelOffline(p.id) }, { vm.deleteOffline(p.id) }) }
             item {
-                var showAllProvinces by rememberSaveable { mutableStateOf(false) }
-                var provinceQuery by rememberSaveable { mutableStateOf("") }
-                Column {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Choice(if (showAllProvinces) "Gizle" else "Tüm 81 il", showAllProvinces, Modifier.fillMaxWidth(), icon = if (showAllProvinces) R.drawable.ic_expand_more else R.drawable.ic_download) {
-                            showAllProvinces = !showAllProvinces
-                        }
-                    }
-                    if (showAllProvinces) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(sr.sunken).heightIn(min = 46.dp).padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                if (provinceQuery.isEmpty()) Text("İl ara (Ankara, Antalya, Trabzon...)", color = sr.muted, style = MaterialTheme.typography.bodyMedium)
-                                BasicTextField(provinceQuery, { provinceQuery = it }, Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyMedium.copy(color = sr.ink), singleLine = true, cursorBrush = SolidColor(sr.cobalt))
-                            }
-                            if (provinceQuery.isNotEmpty()) IconButton({ provinceQuery = "" }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
-                        }
-                        val qFold = fold(provinceQuery.trim())
-                        val others = vm.offline.provinces.filter { p -> p.id !in pinnedIds && (qFold.isEmpty() || qFold in fold(p.name) || qFold in p.id || qFold == p.plate.toString()) }
-                        if (others.isEmpty()) Note("Eşleşen il bulunamadı.")
-                        else others.forEach { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.deleteOffline(p.id) }) }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Choice(if (showAllProvinces) "Gizle" else "Tüm 81 il", showAllProvinces, Modifier.fillMaxWidth(), icon = if (showAllProvinces) R.drawable.ic_expand_more else R.drawable.ic_download) {
+                        showAllProvinces = !showAllProvinces
                     }
                 }
+            }
+            if (showAllProvinces) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(sr.sunken).heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            if (provinceQuery.isEmpty()) Text("İl ara (Ankara, Antalya, Trabzon...)", color = sr.muted, style = MaterialTheme.typography.bodyMedium)
+                            BasicTextField(provinceQuery, { provinceQuery = it }, Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyMedium.copy(color = sr.ink), singleLine = true, cursorBrush = SolidColor(sr.cobalt))
+                        }
+                        if (provinceQuery.isNotEmpty()) IconButton({ provinceQuery = "" }) { Glyph(R.drawable.ic_close, "Temizle", tint = sr.muted) }
+                    }
+                }
+                val qFold = fold(provinceQuery.trim())
+                val others = vm.offline.provinces.filter { p ->
+                    if (qFold.isEmpty()) p.id !in pinnedIds
+                    else qFold in fold(p.name) || qFold in p.id || qFold == p.plate.toString()
+                }
+                if (others.isEmpty()) item { Note("Eşleşen il bulunamadı.") }
+                else items(others, key = { "all_${it.id}" }) { p -> OfflineRow(p, offline[p.id], mapCatalog[p.id], { vm.download(p.id) }, { vm.cancelOffline(p.id) }, { vm.deleteOffline(p.id) }) }
             }
             item { Note("Rota, sefer saatleri ve temel yer araması internetsiz çalışır. Haritayı indirmezsen yalnız baktığın bölgeler anlık çekilir. Türkiye'nin 81 ilinden istediğini tam il sınırıyla indirip internetsiz kullanabilirsin; indirdiğin iller yeni sürüm çıkınca Wi-Fi'da güncellenir.") }
             item { SectionTitle("Sefer ve yer verileri") }
@@ -276,7 +279,7 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
                 }
             }
             item { SectionTitle("Gizlilik") }
-            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda durur. Rota ve temel arama telefonunda yapılır, SafRota'nın sunucusu yoktur. İnternet yalnız harita ve sefer/yer veri güncellemelerini indirmek, çevrimdışında çıkmayan ya da kapı numaralı adres aramalarını cihazın adres çözücüsü (Android Geocoder) / OpenStreetMap (Photon) ile çözmek ve canlı otobüslerle duyuruları belediyeye sormak için kullanılır; belediyeye konumun değil, baktığın hat ya da durak gider.") }
+            item { Note("Reklam, takip ve hesap yok. Evin, işin, aramaların ve sık gittiğin yerler yalnız bu telefonda saklanır. Rota hesabı tamamen telefonunda yapılır, SafRota'nın sunucusu yoktur. \"Bulunduğun yer\" ile Ev/İş adresi çözümlenirken GPS koordinatın ağa gönderilmez. İnternet bağlıyken yazdığın yer/adres aramaları ve haritada seçtiğin noktanın adı yaklaşık bölge bilgisiyle cihazın adres çözücüsüne (Android Geocoder) ve OpenStreetMap (Photon) servisine sorulur; canlı otobüs ve duyurular belediyeden alınır, belediyeye konumun değil baktığın hat ya da durak gider.") }
             item { TextButton({ if (sure) { vm.clearPlaces(); sure = false } else sure = true }, Modifier.padding(start = 8.dp)) { Text(if (sure) "Emin misin? Silmek için bir daha dokun" else "Ev, iş, son aramalar ve sık gidilenleri sil", style = MaterialTheme.typography.labelLarge, color = sr.coral) } }
             item { SectionTitle("Sorun bildir") }
             item { Note("Yanlış saat, kaçan uyarı ya da çökme gördüysen yaz. Mesaja uygulama sürümü, telefon modeli, seçili şehir ve varsa son çökmenin kaydı eklenir; konumun ve adreslerin eklenmez. Kime göndereceğini sen seçersin.") }
@@ -285,12 +288,13 @@ fun SettingsScreen(s: UiState, vm: AppViewModel) {
             item {
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("SafRota ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
-                    Text("Harita: © OpenStreetMap katkıcıları, © OpenMapTiles, OpenFreeMap, Planetiler / PMTiles", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Harita: © OpenStreetMap katkıcıları (ODbL 1.0), © OpenMapTiles, OpenFreeMap, Planetiler / PMTiles", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Adres arama: Android Geocoder, Photon (Komoot / OpenStreetMap)", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     Text("Uydu: Esri World Imagery (Powered by Esri, Maxar, Earthstar Geographics).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
-                    Text("Dükkân ve kurumlar: Overture Maps Foundation. Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Dükkân ve kurumlar: Overture Maps Foundation (CDLA-Permissive-2.0). Bir kısmı © 2024 Foursquare Labs, Inc. (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                     s.made?.let { Text("Sefer saatleri ${day(it.toString())} ${it.year} günü hazırlandı. Yeni saat ve yer verileri otomatik güncellenir.", color = sr.muted, style = MaterialTheme.typography.bodySmall) }
                     s.city?.source?.takeIf { it.isNotBlank() }?.let { Text("${s.city.name} ulaşım verisi: $it", color = sr.muted, style = MaterialTheme.typography.bodySmall) }
-                    Text("Yazı tipi: Sofia Sans (OFL). Simgeler: Material Icons (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Yazı tipi: Sofia Sans ve Noto Sans (OFL 1.1). Simgeler: Material Icons (Apache 2.0).", color = sr.muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -315,7 +319,7 @@ private fun SavedPlaceRow(label: String, icon: Int, p: Place?, onChange: () -> U
 }
 
 @Composable
-private fun OfflineRow(p: Province, st: OfflineState?, info: MapPackInfo?, onDownload: () -> Unit, onDelete: () -> Unit) {
+private fun OfflineRow(p: Province, st: OfflineState?, info: MapPackInfo?, onDownload: () -> Unit, onCancel: () -> Unit, onDelete: () -> Unit) {
     var sure by remember(p.id) { mutableStateOf(false) }
     val sizeMb = info?.bytes?.takeIf { it > 0 }?.let { maxOf(1L, it / 1_000_000L) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,7 +333,7 @@ private fun OfflineRow(p: Province, st: OfflineState?, info: MapPackInfo?, onDow
             }
         }
         when (st) {
-            is OfflineState.Downloading -> { Text("%${st.percent}", Modifier.padding(end = 8.dp), fontFamily = Narrow, style = MaterialTheme.typography.titleSmall); Choice("İptal", false, onClick = onDelete) }
+            is OfflineState.Downloading -> { Text("%${st.percent}", Modifier.padding(end = 8.dp), fontFamily = Narrow, style = MaterialTheme.typography.titleSmall); Choice("İptal", false, onClick = onCancel) }
             is OfflineState.Ready -> if (sure) { Choice("Sil", true) { sure = false; onDelete() }; Spacer(Modifier.width(8.dp)); Choice("Vazgeç", false) { sure = false } } else IconButton({ sure = true }) { Glyph(R.drawable.ic_delete, "${p.name} haritasını sil", tint = sr.muted) }
             else -> Choice(if (st is OfflineState.Failed) "Tekrar dene" else "İndir", false, icon = R.drawable.ic_download, onClick = onDownload)
         }

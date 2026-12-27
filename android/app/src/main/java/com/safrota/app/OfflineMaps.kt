@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -58,7 +59,7 @@ internal fun buildStyleJson(baseJson: String, localPmtilesPath: String?, onlineT
         localPmtilesPath != null -> buildJsonObject {
             put("type", JsonPrimitive("vector"))
             put("url", JsonPrimitive("pmtiles://file://$localPmtilesPath"))
-            put("attribution", JsonPrimitive("© OpenStreetMap katkıcıları"))
+            put("attribution", JsonPrimitive("© OpenStreetMap katkıcıları (ODbL)"))
         }
         onlineTilesUrl != null -> buildJsonObject {
             put("type", JsonPrimitive("vector"))
@@ -183,8 +184,13 @@ class OfflineMaps(private val context: Context) {
         }
     }
 
-    private fun mapFile(id: String) = File(mapsDir, "$id.pmtiles")
-    private fun tmpFile(id: String) = File(mapsDir, "$id.pmtiles.tmp")
+    private val VALID_ID = Regex("^[a-z0-9_-]+$")
+    private fun checkId(id: String): String {
+        require(VALID_ID.matches(id)) { "Geçersiz il kodu" }
+        return id
+    }
+    private fun mapFile(id: String) = File(mapsDir, "${checkId(id)}.pmtiles")
+    private fun tmpFile(id: String) = File(mapsDir, "${checkId(id)}.pmtiles.tmp")
 
     private fun Province.contains(p: LatLon): Boolean =
         bounds.size == 4 && p.lat in (bounds[0] - 0.02)..(bounds[2] + 0.02) && p.lon in (bounds[1] - 0.02)..(bounds[3] + 0.02)
@@ -198,15 +204,15 @@ class OfflineMaps(private val context: Context) {
     }
 
     fun activeProvinceId(cityId: String?, me: LatLon?): String? {
-        val preferred = provinceOf(cityId)
-        val downloaded = _state.value.keys.filter { id -> mapFile(id).let { it.isFile && it.length() > 1024 } }.toSet()
+        if (cityId == "tcdd") return null
+        val downloaded = _state.value.keys.filter { id -> VALID_ID.matches(id) && mapFile(id).let { it.isFile && it.length() > 1024 } }.toSet()
         if (downloaded.isEmpty()) return null
+        val preferred = provinceOf(cityId)
+        if (preferred != null) return preferred.takeIf { it in downloaded }
         if (me != null) {
-            val hits = provinces.filter { it.id in downloaded && it.contains(me) }
-            if (preferred != null && hits.any { it.id == preferred }) return preferred
-            hits.minByOrNull { it.bboxArea() }?.let { return it.id }
+            return provinces.filter { it.id in downloaded && it.contains(me) }.minByOrNull { it.bboxArea() }?.id
         }
-        return preferred?.takeIf { it in downloaded }
+        return null
     }
 
     suspend fun loadCatalog(force: Boolean = false): Map<String, MapPackInfo> = withContext(Dispatchers.IO) {
@@ -231,25 +237,38 @@ class OfflineMaps(private val context: Context) {
         _catalog.value
     }
 
-    suspend fun download(provinceId: String) {
+    suspend fun download(provinceId: String, prefetched: MapPackInfo? = null, silent: Boolean = false) {
+        if (!VALID_ID.matches(provinceId)) return
         synchronized(jobs) {
             jobs.remove(provinceId)?.cancel()
-            val job = scope.launch { downloadInternal(provinceId) }
+            val job = scope.launch { downloadInternal(provinceId, prefetched, silent) }
             jobs[provinceId] = job
             job.invokeOnCompletion { synchronized(jobs) { if (jobs[provinceId] === job) jobs.remove(provinceId) } }
         }
     }
 
-    private suspend fun downloadInternal(id: String) {
-        put(id, OfflineState.Downloading(0))
-        val info = loadCatalog(force = true)[id]
+    private fun restoreExistingOrRemove(id: String) {
+        val existing = mapFile(id)
+        if (existing.isFile && existing.length() > 1024) {
+            put(id, OfflineState.Ready(max(1L, existing.length() / 1_000_000L)))
+        } else {
+            _state.update { it - id }
+        }
+    }
+
+    private suspend fun downloadInternal(id: String, prefetched: MapPackInfo?, silent: Boolean) {
+        val dest = mapFile(id)
+        val tmp = tmpFile(id)
+        val hasExisting = dest.isFile && dest.length() > 1024
+        if (!silent) put(id, OfflineState.Downloading(0))
+        val info = prefetched ?: loadCatalog(force = true)[id]
         if (info == null || info.url.isBlank()) {
-            fail(id, "Bu şehir için harita paketi henüz yayınlanmadı.")
+            if (hasExisting) restoreExistingOrRemove(id)
+            else if (!silent) fail(id, "Bu il için harita paketi henüz yayınlanmadı.")
             return
         }
+        if (silent) put(id, OfflineState.Downloading(0))
         mapsDir.mkdirs()
-        val tmp = tmpFile(id)
-        val dest = mapFile(id)
         try {
             val conn = openWithRedirects(info.url, 10_000, 30_000)
             val digest = MessageDigest.getInstance("SHA-256")
@@ -265,6 +284,7 @@ class OfflineMaps(private val context: Context) {
                             if (!coroutineContext.isActive) throw CancellationException()
                             val n = input.read(buf)
                             if (n < 0) break
+                            if (!coroutineContext.isActive) throw CancellationException()
                             digest.update(buf, 0, n)
                             output.write(buf, 0, n)
                             written += n
@@ -272,7 +292,7 @@ class OfflineMaps(private val context: Context) {
                                 val pct = ((written * 100) / total).toInt().coerceIn(0, 99)
                                 if (pct != lastPct) {
                                     lastPct = pct
-                                    put(id, OfflineState.Downloading(pct))
+                                    if (coroutineContext.isActive) put(id, OfflineState.Downloading(pct))
                                 }
                             }
                         }
@@ -288,11 +308,10 @@ class OfflineMaps(private val context: Context) {
             if (readHead != 7 || String(head, Charsets.US_ASCII) != "PMTiles") {
                 throw IOException("Harita dosyası geçersiz.")
             }
-            if (info.sha256.isNotBlank()) {
-                val actual = digest.digest().toHex()
-                if (!actual.equals(info.sha256.trim(), ignoreCase = true)) {
-                    throw IOException("Doğrulama başarısız.")
-                }
+            if (info.sha256.isBlank()) throw IOException("Doğrulama kodu eksik.")
+            val actual = digest.digest().toHex()
+            if (!actual.equals(info.sha256.trim(), ignoreCase = true)) {
+                throw IOException("Doğrulama başarısız.")
             }
             if (!tmp.renameTo(dest)) {
                 dest.delete()
@@ -306,18 +325,24 @@ class OfflineMaps(private val context: Context) {
             _version.update { it + 1 }
         } catch (e: CancellationException) {
             if (tmp.exists()) tmp.delete()
+            restoreExistingOrRemove(id)
             throw e
         } catch (e: IOException) {
             if (tmp.exists()) tmp.delete()
-            val msg = when (e) {
-                is java.net.UnknownHostException, is java.net.NoRouteToHostException -> "İnternet bağlantısı yok."
-                is java.net.SocketTimeoutException -> "Bağlantı zaman aşımına uğradı."
-                else -> e.message ?: "İndirme başarısız."
+            if (dest.isFile && dest.length() > 1024) {
+                restoreExistingOrRemove(id)
+            } else {
+                val msg = when (e) {
+                    is java.net.UnknownHostException, is java.net.NoRouteToHostException -> "İnternet bağlantısı yok."
+                    is java.net.SocketTimeoutException -> "Bağlantı zaman aşımına uğradı."
+                    else -> e.message ?: "İndirme başarısız."
+                }
+                fail(id, msg)
             }
-            fail(id, msg)
         } catch (_: Exception) {
             if (tmp.exists()) tmp.delete()
-            fail(id, "Harita indirilemedi.")
+            if (dest.isFile && dest.length() > 1024) restoreExistingOrRemove(id)
+            else fail(id, "Harita indirilemedi.")
         }
     }
 
@@ -328,14 +353,24 @@ class OfflineMaps(private val context: Context) {
         if (_state.value[id] is OfflineState.Downloading) return
         val now = System.currentTimeMillis()
         if (now - prefs.getLong("check_at_$id", 0L) < CHECK_INTERVAL_MS) return
+        val catalog = loadCatalog(force = true)
+        if (catalog.isEmpty()) return
         prefs.edit().putLong("check_at_$id", now).apply()
-        val info = loadCatalog(force = true)[id] ?: return
+        val info = catalog[id] ?: return
         if (info.v > prefs.getLong("v_$id", 0L) && isUnmeteredWifi(context)) {
-            download(id)
+            download(id, prefetched = info, silent = true)
         }
     }
 
+    fun cancelDownload(id: String) {
+        if (!VALID_ID.matches(id)) return
+        synchronized(jobs) { jobs.remove(id)?.cancel() }
+        tmpFile(id).delete()
+        restoreExistingOrRemove(id)
+    }
+
     fun delete(id: String) {
+        if (!VALID_ID.matches(id)) return
         synchronized(jobs) { jobs.remove(id)?.cancel() }
         mapFile(id).delete()
         tmpFile(id).delete()
@@ -344,9 +379,16 @@ class OfflineMaps(private val context: Context) {
         _version.update { it + 1 }
     }
 
+    fun close() {
+        scope.cancel()
+    }
+
     private fun openWithRedirects(startUrl: String, connectMs: Int, readMs: Int): HttpURLConnection {
         var current = startUrl
         repeat(6) {
+            if (!current.startsWith("https://", ignoreCase = true)) {
+                throw IOException("Güvensiz bağlantı engellendi.")
+            }
             val c = (URL(current).openConnection() as HttpURLConnection).apply {
                 connectTimeout = connectMs
                 readTimeout = readMs
@@ -371,7 +413,7 @@ class OfflineMaps(private val context: Context) {
             val c = openWithRedirects(TILES_URL, 2_000, 2_000)
             try {
                 if (c.responseCode !in 200..299) null
-                else AppJson.decodeFromString<TileJson>(c.inputStream.bufferedReader().use { it.readText() }).tiles.first()
+                else AppJson.decodeFromString<TileJson>(c.inputStream.bufferedReader().use { it.readText() }).tiles.firstOrNull()?.takeIf { it.startsWith("https://", ignoreCase = true) }
             } finally {
                 c.disconnect()
             }

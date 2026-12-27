@@ -58,7 +58,7 @@ class ApiTest {
               {"type":"Feature","properties":{"countrycode":"TR","street":"Kızılay","housenumber":"1","city":"Ankara"},"geometry":{"type":"Point","coordinates":[32.8541,39.9208]}}
             ]}
         """.trimIndent()
-        val parsed = parsePhoton(json, kuyubasi)
+        val parsed = parsePhoton(json, kuyubasi, listOf(40.837, 28.186, 41.314, 29.595))
         assertEquals(1, parsed.size)
         assertEquals("Bağdat Caddesi No:90", parsed[0].name)
         assertEquals("Fenerbahçe Mahallesi, İstanbul", parsed[0].area)
@@ -147,9 +147,28 @@ class ApiTest {
         assertEquals("42", extractHouseNumber("no42 bağdat"))
         assertEquals("42/b", extractHouseNumber("kat 2 d:5 no:42/b bağdat cd"))
         assertEquals("Bağdat Caddesi No:42", normalizeTurkishAddress("Kat 3 Daire 5 Bağdat Cd. No:42"))
+        assertEquals("Mahir İz Caddesi", normalizeTurkishAddress("Mahir İz Caddesi"))
+        assertEquals("Caferağa Mahallesi", normalizeTurkishAddress("Caferağa Mh."))
+        assertEquals("D100 Yanyol", normalizeTurkishAddress("D100 Yanyol"))
+        assertEquals("Bağdat Caddesi No:42", normalizeTurkishAddress("2. Kat A Blok Bağdat Cd. No:42"))
+        assertEquals(null, extractHouseNumber("4. Levent"))
+        assertTrue(!looksLikeAddress("4. Levent"))
+        assertEquals(null, extractHouseNumber("15 Temmuz"))
+        assertTrue(!looksLikeAddress("15 Temmuz"))
+        assertEquals("25", extractHouseNumber("19 Mayıs Caddesi 25"))
+        assertEquals("12", extractHouseNumber("2045. Sokak 12"))
+        assertTrue(withinSearchArea(41.0766, 28.2464, LatLon(40.9861, 29.0480), listOf(40.837, 28.186, 41.314, 29.595)))
+        assertTrue(withinSearchArea(39.9208, 32.8541, LatLon(40.9861, 29.0480), null))
+        assertTrue(!withinSearchArea(52.5200, 13.4050, LatLon(40.9861, 29.0480), null))
         val reordered = expandAddressQueries("no 15 tunalı hilmi cad", emptyList())
         assertEquals(1, reordered.size)
         assertTrue(reordered[0].equals("tunalı hilmi Caddesi No:15", ignoreCase = true))
+        runBlocking {
+            val levent = api().searchLocal("istanbul", "4. levent", kuyubasi)
+            assertTrue(levent.any { "4. levent" in it.name.lowercase(TR) })
+            val unknownPharmacy = api().searchLocal("istanbul", "qwxz eczanesi", kuyubasi)
+            assertTrue(unknownPharmacy.isEmpty())
+        }
     }
 
     @Test fun `izmir canli`() = runBlocking {
