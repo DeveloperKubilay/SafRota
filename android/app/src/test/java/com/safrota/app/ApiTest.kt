@@ -139,7 +139,17 @@ class ApiTest {
         runBlocking {
             val foundLocal = api().searchLocal("istanbul", "zuhtupasa mah no 42 bagd", kuyubasi)
             assertTrue(foundLocal.any { "bagdat" in fold(it.name) && it.kind == "street" })
+            val messyLocal = api().searchLocal("istanbul", "kat 3 daire 5 no42 zuhtupasa mah bagd", kuyubasi)
+            assertTrue(messyLocal.any { "bagdat" in fold(it.name) && it.kind == "street" })
         }
+
+        assertEquals("42", extractHouseNumber("kat 3 daire 5 bağdat cd 42"))
+        assertEquals("42", extractHouseNumber("no42 bağdat"))
+        assertEquals("42/b", extractHouseNumber("kat 2 d:5 no:42/b bağdat cd"))
+        assertEquals("Bağdat Caddesi No:42", normalizeTurkishAddress("Kat 3 Daire 5 Bağdat Cd. No:42"))
+        val reordered = expandAddressQueries("no 15 tunalı hilmi cad", emptyList())
+        assertEquals(1, reordered.size)
+        assertTrue(reordered[0].equals("tunalı hilmi Caddesi No:15", ignoreCase = true))
     }
 
     @Test fun `izmir canli`() = runBlocking {

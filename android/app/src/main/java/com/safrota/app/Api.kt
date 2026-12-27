@@ -226,8 +226,10 @@ private val ADDR_CAD_PREFIX = Regex("\\b(?:cad|cd)\\.?(?=\\s|$)", RegexOption.IG
 private val ADDR_SOK_PREFIX = Regex("\\b(?:sok|sk)\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val ADDR_BLV_PREFIX = Regex("\\bblv\\.?(?=\\s|$)", RegexOption.IGNORE_CASE)
 private val SLASH_HOUSE_NUM = Regex("(\\d+)\\s*/\\s*[A-Za-z0-9]+")
-private val EXPLICIT_HOUSE_NUM = Regex("\\b(?:no\\.?|numara)\\s*:?\\s*(\\d{1,4}(?:\\s*/\\s*[A-Za-z0-9]+)?)\\b", RegexOption.IGNORE_CASE)
-private val STANDALONE_HOUSE_NUM = Regex("\\b(\\d{1,4}(?:\\s*/\\s*[A-Za-z0-9]+)?)\\b")
+private val INDOOR_NOISE = Regex("\\b(?:kat|k\\.?|daire|d\\.?|ic\\s*kapi|iç\\s*kapı|blok)\\s*:?\\s*(?:\\d+[A-Za-z]?|[A-Za-z])\\b", RegexOption.IGNORE_CASE)
+private val POSTAL_CODE = Regex("\\b\\d{5}\\b")
+private val EXPLICIT_HOUSE_NUM = Regex("\\b(?:no\\.?|numara|kap[ıi]\\s*no\\.?)\\s*:?\\s*(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b", RegexOption.IGNORE_CASE)
+private val STANDALONE_HOUSE_NUM = Regex("\\b(\\d{1,4}(?:\\s*[/\\-]\\s*[A-Za-z0-9]+|[A-Za-z])?)\\b")
 private val STREET_SUFFIX = Regex("\\b(?:caddesi|sokağı|sokagi|bulvarı|bulvari|yolu|meydanı|meydani|cad\\.?|sok\\.?)\\b", RegexOption.IGNORE_CASE)
 private val TRANSIT_LINE_CODE = Regex("^[A-Za-zÇĞİÖŞÜçğıöşü]{0,2}\\d{1,3}[A-Za-z]{0,2}$")
 private val NEARBY_CATEGORY_KEYS = setOf(
@@ -242,17 +244,33 @@ internal fun looksLikeAddress(q: String): Boolean {
 
 internal fun extractHouseNumber(q: String): String? {
     if (!looksLikeAddress(q)) return null
-    val match = EXPLICIT_HOUSE_NUM.find(q) ?: STANDALONE_HOUSE_NUM.find(q) ?: return null
-    return match.groupValues[1].replace(Regex("\\s*/\\s*"), "/").trim().takeIf { it.isNotEmpty() }
+    val match = EXPLICIT_HOUSE_NUM.find(q) ?: run {
+        val withoutIndoor = POSTAL_CODE.replace(INDOOR_NOISE.replace(q, " "), " ")
+        STANDALONE_HOUSE_NUM.find(withoutIndoor)
+    } ?: return null
+    return match.groupValues[1]
+        .replace(Regex("\\s*/\\s*"), "/")
+        .replace(Regex("\\s*-\\s*"), "-")
+        .trim()
+        .takeIf { it.isNotEmpty() }
 }
 
 internal fun expandAddressQueries(q: String, local: List<Place>): List<String> {
     val num = extractHouseNumber(q) ?: return emptyList()
-    return local
+    val fromLocal = local
         .filter { it.kind == "street" || STREET_SUFFIX.containsMatchIn(it.name) }
         .distinctBy { fold(it.name) to fold(it.area) }
         .take(2)
         .map { st -> listOfNotNull("${st.name} No:$num", st.area.takeIf { it.isNotBlank() }).joinToString(", ") }
+    if (fromLocal.isNotEmpty()) return fromLocal
+    val stripped = POSTAL_CODE.replace(INDOOR_NOISE.replace(q, " "), " ")
+    val withoutNum = EXPLICIT_HOUSE_NUM.replace(stripped, " ").let { s ->
+        if (s != stripped) s else s.replaceFirst(Regex("\\b${Regex.escape(num)}\\b"), " ")
+    }
+    val reorderedBase = normalizeTurkishAddress(withoutNum)
+    if (reorderedBase.count { it.isLetter() } < 3) return emptyList()
+    val candidate = "$reorderedBase No:$num"
+    return if (fold(candidate) != fold(normalizeTurkishAddress(q))) listOf(candidate) else emptyList()
 }
 
 internal fun shouldSearchOnline(q: String): Boolean {
@@ -264,7 +282,8 @@ internal fun shouldSearchOnline(q: String): Boolean {
 }
 
 internal fun normalizeTurkishAddress(q: String): String {
-    var s = ADDR_MAH_PREFIX.replace(q.trim(), "Mahallesi")
+    var s = INDOOR_NOISE.replace(q.trim(), " ")
+    s = ADDR_MAH_PREFIX.replace(s, "Mahallesi")
     s = ADDR_CAD_PREFIX.replace(s, "Caddesi")
     s = ADDR_SOK_PREFIX.replace(s, "Sokağı")
     s = ADDR_BLV_PREFIX.replace(s, "Bulvarı")

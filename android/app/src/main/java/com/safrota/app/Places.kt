@@ -20,11 +20,13 @@ private val SAME = mapOf("cafe" to "kafe", "kahve" to "kafe", "ekmek" to "firin"
 private val ALIAS = listOf(Regex("^(buyuk istanbul|istanbul|esenler|bayrampasa) otogari?$") to "15 temmuz demokrasi otogari", Regex("^(istanbul |sisli )?cevahir( avm)?$") to "cevahir", Regex("^harem otogari?$") to "harem")
 private val ADDRESS_NOISE = setOf(
     "no", "numara", "kat", "daire", "apt", "apartmani", "blok",
+    "ic", "dis", "kapi", "bina", "d", "k", "sitesi", "site",
     "mah", "mh", "mahalle", "mahallesi", "sok", "sk", "sokak", "sokagi",
     "cad", "cd", "cadde", "caddesi", "bulvar", "blv", "bulvari",
 )
 private val HOUSE_NUM = Regex("^\\d+[a-z]?$")
-private fun isAddressNoise(w: String) = w in ADDRESS_NOISE || HOUSE_NUM.matches(w) || (w.startsWith("mah") && w.length in 3..5)
+private val COMPOUND_NOISE = Regex("^(?:no|kat|daire|blok|k|d)\\d+[a-z]?$")
+private fun isAddressNoise(w: String) = w in ADDRESS_NOISE || HOUSE_NUM.matches(w) || COMPOUND_NOISE.matches(w) || (w.startsWith("mah") && w.length in 3..5)
 /** Haritada gösterilmeyen türler. */
 private val HIDDEN = setOf("street", "neighbourhood", "building", "residential", "suburb", "quarter", "village", "town", "city", "hamlet", "locality", "islet", "island", "square", "water", "wood", "bay", "beach", "forest", "industrial", "commercial", "retail", "construction", "apartments", "house", "")
 
@@ -62,12 +64,14 @@ class Places(private val open: (String) -> InputStream?) {
 
     fun search(typed: String, here: LatLon, stops: List<Place> = emptyList()): List<Place> {
         val text = fold(typed.trim()).let { t -> ALIAS.firstOrNull { it.first.matches(t) }?.second ?: t }
-        val words = words(text).map { w -> STEM.replace(w, "$1").let { SAME[it] ?: it } }.let { all -> all.filter { it.length > 1 || all.size == 1 } }.take(6)
-        if (words.isEmpty() || words[0].length < 2) return emptyList()
+        val rawWords = words(text).map { w -> STEM.replace(w, "$1").let { SAME[it] ?: it } }
+        val allWords = rawWords.filter { it.length > 1 || rawWords.size == 1 }.take(12)
+        if (allWords.isEmpty() || allWords[0].length < 2) return emptyList()
+        val words = allWords.take(6)
         val first = searchWords(words, here, stops)
         if (first.isNotEmpty()) return first
-        val cleaned = words.filterNot(::isAddressNoise)
-        if (cleaned.size < words.size && cleaned.isNotEmpty() && cleaned.any { it.length >= 2 }) {
+        val cleaned = allWords.filterNot(::isAddressNoise).take(6)
+        if (cleaned.isNotEmpty() && cleaned != words && cleaned.any { it.length >= 2 }) {
             val second = searchWords(cleaned, here, stops)
             if (second.isNotEmpty()) return second
         }
